@@ -6,29 +6,60 @@
 #   1. Lambda handler boilerplate   (lambda_functions/<name>/handler.py)
 #   2. requirements.txt             (lambda_functions/<name>/requirements.txt)
 #   3. Tool spec JSON               (AgentCoreProject/.tool_specs/<name>.json)
-#   4. Registers the gateway target (agentcore add gateway-target)
+#   4. (Optional) Registers the gateway target if --lambda-arn is provided
 #
 # Usage:
-#   ./scripts/add_tool.sh <tool_name> <lambda_arn> [gateway_name]
+#   ./scripts/add_tool.sh <tool_name> [--lambda-arn <arn>] [--gateway <name>]
 #
-# Example:
+# Examples:
+#   # Scaffold only (no ARN yet):
+#   ./scripts/add_tool.sh refund_calculator
+#
+#   # Scaffold + register gateway target:
 #   ./scripts/add_tool.sh refund_calculator \
-#     arn:aws:lambda:us-west-2:881209948337:function:workshop-refund-calculator
+#     --lambda-arn arn:aws:lambda:us-west-2:881209948337:function:workshop-refund-calculator
 # ──────────────────────────────────────────────────────────────────────────────
 set -euo pipefail
 
-if [ $# -lt 2 ]; then
-  echo "Usage: $0 <tool_name> <lambda_arn> [gateway_name]"
-  echo ""
-  echo "  tool_name    - Snake_case name for the tool (e.g. refund_calculator)"
-  echo "  lambda_arn   - Full ARN of the deployed Lambda function"
-  echo "  gateway_name - Gateway to attach to (default: workshop-gateway)"
+# ── Parse arguments ──────────────────────────────────────────────────────────
+TOOL_NAME=""
+LAMBDA_ARN=""
+GATEWAY_NAME="workshop-gateway"
+
+while [[ $# -gt 0 ]]; do
+  case "$1" in
+    --lambda-arn)
+      LAMBDA_ARN="$2"
+      shift 2
+      ;;
+    --gateway)
+      GATEWAY_NAME="$2"
+      shift 2
+      ;;
+    --help|-h)
+      echo "Usage: $0 <tool_name> [--lambda-arn <arn>] [--gateway <name>]"
+      echo ""
+      echo "  tool_name    - Snake_case name for the tool (e.g. refund_calculator)"
+      echo "  --lambda-arn - ARN of the deployed Lambda (optional, skips gateway registration if omitted)"
+      echo "  --gateway    - Gateway to attach to (default: workshop-gateway)"
+      exit 0
+      ;;
+    -*)
+      echo "Unknown option: $1" >&2
+      exit 1
+      ;;
+    *)
+      TOOL_NAME="$1"
+      shift
+      ;;
+  esac
+done
+
+if [ -z "$TOOL_NAME" ]; then
+  echo "Error: tool_name is required."
+  echo "Usage: $0 <tool_name> [--lambda-arn <arn>] [--gateway <name>]"
   exit 1
 fi
-
-TOOL_NAME="$1"
-LAMBDA_ARN="$2"
-GATEWAY_NAME="${3:-workshop-gateway}"
 
 PROJECT_ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 LAMBDA_DIR="$PROJECT_ROOT/lambda_functions/$TOOL_NAME"
@@ -123,20 +154,30 @@ EOF
   echo "✅ Created AgentCoreProject/.tool_specs/${TOOL_NAME}.json"
 fi
 
-# ── 3. Register gateway target ───────────────────────────────────────────────
-echo "🔗 Adding gateway target..."
-cd "$AGENTCORE_DIR"
+# ── 3. Register gateway target (only if ARN provided) ────────────────────────
+if [ -n "$LAMBDA_ARN" ]; then
+  echo "🔗 Adding gateway target..."
+  cd "$AGENTCORE_DIR"
 
-agentcore add gateway-target \
-  --gateway "$GATEWAY_NAME" \
-  --name "$TOOL_NAME" \
-  --type lambda-function-arn \
-  --lambda-arn "$LAMBDA_ARN" \
-  --tool-schema-file ".tool_specs/${TOOL_NAME}.json"
+  agentcore add gateway-target \
+    --gateway "$GATEWAY_NAME" \
+    --name "$TOOL_NAME" \
+    --type lambda-function-arn \
+    --lambda-arn "$LAMBDA_ARN" \
+    --tool-schema-file ".tool_specs/${TOOL_NAME}.json"
 
-echo ""
-echo "✅ Done! Next steps:"
-echo "   1. Edit lambda_functions/$TOOL_NAME/handler.py with your logic"
-echo "   2. Edit AgentCoreProject/.tool_specs/${TOOL_NAME}.json with proper schema"
-echo "   3. Deploy the Lambda to AWS"
-echo "   4. Run: cd AgentCoreProject/agentcore && agentcore deploy"
+  echo ""
+  echo "✅ Done! Next steps:"
+  echo "   1. Edit lambda_functions/$TOOL_NAME/handler.py with your logic"
+  echo "   2. Edit AgentCoreProject/.tool_specs/${TOOL_NAME}.json with proper schema"
+  echo "   3. Run: cd AgentCoreProject/agentcore && agentcore deploy"
+else
+  echo ""
+  echo "✅ Scaffolding complete! Next steps:"
+  echo "   1. Edit lambda_functions/$TOOL_NAME/handler.py with your logic"
+  echo "   2. Edit AgentCoreProject/.tool_specs/${TOOL_NAME}.json with proper schema"
+  echo "   3. Deploy the Lambda to AWS"
+  echo "   4. Register it:"
+  echo "      ./scripts/add_tool.sh $TOOL_NAME --lambda-arn <your-lambda-arn>"
+  echo "   5. Run: cd AgentCoreProject/agentcore && agentcore deploy"
+fi

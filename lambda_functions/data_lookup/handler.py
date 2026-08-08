@@ -94,11 +94,265 @@ def product_lookup(event: dict) -> dict:
     return {"product": deserialize_item(item)}
 
 
+def list_products(event: dict) -> dict:
+    """List all products, optionally filtered by product_category."""
+    category = event.get("category")
+
+    scan_params: dict = {"TableName": PRODUCTS_TABLE}
+
+    # Apply category filter if provided
+    if category:
+        scan_params["FilterExpression"] = "product_category = :cat"
+        scan_params["ExpressionAttributeValues"] = {":cat": {"S": category}}
+
+    products = []
+    while True:
+        response = dynamodb.scan(**scan_params)
+        products.extend(deserialize_item(item) for item in response.get("Items", []))
+        if "LastEvaluatedKey" not in response:
+            break
+        scan_params["ExclusiveStartKey"] = response["LastEvaluatedKey"]
+
+    if not products:
+        return {"message": f"No products found{' for category: ' + category if category else ''}."}
+
+    return {"products": products, "count": len(products)}
+
+
+def search_users_by_name(event: dict) -> dict:
+    """Find customers by name (case-insensitive contains match)."""
+    name = event.get("name")
+    if not name:
+        return {"error": "name is required"}
+
+    scan_params = {
+        "TableName": CUSTOMERS_TABLE,
+        "FilterExpression": "contains(#n, :name)",
+        "ExpressionAttributeNames": {"#n": "name"},
+        "ExpressionAttributeValues": {":name": {"S": name}},
+    }
+
+    customers = []
+    while True:
+        response = dynamodb.scan(**scan_params)
+        customers.extend(deserialize_item(item) for item in response.get("Items", []))
+        if "LastEvaluatedKey" not in response:
+            break
+        scan_params["ExclusiveStartKey"] = response["LastEvaluatedKey"]
+
+    if not customers:
+        return {"message": f"No customers found matching name: {name}"}
+
+    return {"customers": customers, "count": len(customers)}
+
+
+def get_orders_by_status(event: dict) -> dict:
+    """Filter orders by status (e.g. DELIVERED, SHIPPED, RETURNED, REFUNDED)."""
+    status = event.get("status")
+    if not status:
+        return {"error": "status is required"}
+
+    scan_params = {
+        "TableName": ORDERS_TABLE,
+        "FilterExpression": "#s = :status",
+        "ExpressionAttributeNames": {"#s": "status"},
+        "ExpressionAttributeValues": {":status": {"S": status.upper()}},
+    }
+
+    orders = []
+    while True:
+        response = dynamodb.scan(**scan_params)
+        orders.extend(deserialize_item(item) for item in response.get("Items", []))
+        if "LastEvaluatedKey" not in response:
+            break
+        scan_params["ExclusiveStartKey"] = response["LastEvaluatedKey"]
+
+    if not orders:
+        return {"message": f"No orders found with status: {status.upper()}"}
+
+    return {"orders": orders, "count": len(orders)}
+
+
+def get_latest_refunded_order(event: dict) -> dict:
+    """Get the most recent order with REFUNDED status."""
+    scan_params = {
+        "TableName": ORDERS_TABLE,
+        "FilterExpression": "#s = :status",
+        "ExpressionAttributeNames": {"#s": "status"},
+        "ExpressionAttributeValues": {":status": {"S": "REFUNDED"}},
+    }
+
+    refunded_orders = []
+    while True:
+        response = dynamodb.scan(**scan_params)
+        refunded_orders.extend(deserialize_item(item) for item in response.get("Items", []))
+        if "LastEvaluatedKey" not in response:
+            break
+        scan_params["ExclusiveStartKey"] = response["LastEvaluatedKey"]
+
+    if not refunded_orders:
+        return {"message": "No refunded orders found."}
+
+    # Sort by purchased_date descending, return the most recent
+    refunded_orders.sort(key=lambda x: x.get("purchased_date", ""), reverse=True)
+    latest = refunded_orders[0]
+
+    # Enrich with product name
+    product_id = latest.get("product_id")
+    if product_id:
+        product_response = dynamodb.get_item(
+            TableName=PRODUCTS_TABLE,
+            Key={"product_id": {"S": product_id}},
+        )
+        product_item = product_response.get("Item")
+        if product_item:
+            product = deserialize_item(product_item)
+            latest["product_name"] = product.get("product_name", "Unknown")
+
+    return {"latest_refunded_order": latest}
+
+
+def find_returned_products(event: dict) -> dict:
+    """Find all orders with status RETURNED, enriched with product names."""
+    # Scan the orders table for items with status "RETURNED"
+    scan_params = {
+        "TableName": ORDERS_TABLE,
+        "FilterExpression": "#s = :status",
+        "ExpressionAttributeNames": {"#s": "status"},
+        "ExpressionAttributeValues": {":status": {"S": "RETURNED"}},
+    }
+
+    returned_orders = []
+    while True:
+        response = dynamodb.scan(**scan_params)
+        returned_orders.extend(
+            deserialize_item(item) for item in response.get("Items", [])
+        )
+        # Handle pagination
+        if "LastEvaluatedKey" not in response:
+            break
+        scan_params["ExclusiveStartKey"] = response["LastEvaluatedKey"]
+
+    if not returned_orders:
+        return {"message": "No returned orders found."}
+
+    # Enrich each order with product name from workshop-products table
+    for order in returned_orders:
+        product_id = order.get("product_id")
+        if product_id:
+            product_response = dynamodb.get_item(
+                TableName=PRODUCTS_TABLE,
+                Key={"product_id": {"S": product_id}},
+            )
+            product_item = product_response.get("Item")
+            if product_item:
+                product = deserialize_item(product_item)
+                order["product_name"] = product.get("product_name", "Unknown")
+            else:
+                order["product_name"] = "Unknown"
+
+    return {"returned_orders": returned_orders, "count": len(returned_orders)}
+
+
+def check_stock_and_alternatives(event: dict) -> dict:
+    """Check if a product is in stock. If zero inventory, return 2-3 alternatives in the same category."""
+    product_id = event.get("product_id")
+    if not product_id:
+        return {"error": "product_id is required"}
+
+    # Look up the requested product
+    response = dynamodb.get_item(
+        TableName=PRODUCTS_TABLE,
+        Key={"product_id": {"S": product_id}},
+    )
+    item = response.get("Item")
+    if not item:
+        return {"error": f"No product found with ID: {product_id}"}
+
+    product = deserialize_item(item)
+    inventory = int(product.get("inventory", 0))
+
+    if inventory > 0:
+        return {"product": product, "in_stock": True, "inventory": inventory}
+
+    # Out of stock — find alternatives in the same category
+    category = product.get("product_category", "")
+    alt_params = {
+        "TableName": PRODUCTS_TABLE,
+        "FilterExpression": "product_category = :cat AND product_id <> :pid AND inventory > :zero",
+        "ExpressionAttributeValues": {
+            ":cat": {"S": category},
+            ":pid": {"S": product_id},
+            ":zero": {"N": "0"},
+        },
+    }
+
+    alternatives = []
+    while True:
+        alt_response = dynamodb.scan(**alt_params)
+        alternatives.extend(deserialize_item(i) for i in alt_response.get("Items", []))
+        if "LastEvaluatedKey" not in alt_response or len(alternatives) >= 3:
+            break
+        alt_params["ExclusiveStartKey"] = alt_response["LastEvaluatedKey"]
+
+    return {
+        "product": product,
+        "in_stock": False,
+        "inventory": 0,
+        "alternatives": alternatives[:3],
+    }
+
+
+def get_customer_spend_tier(event: dict) -> dict:
+    """Calculate a customer's spend tier based on total order amounts."""
+    customer_id = event.get("customer_id")
+    if not customer_id:
+        return {"error": "customer_id is required"}
+
+    # Query all orders for the customer
+    response = dynamodb.query(
+        TableName=ORDERS_TABLE,
+        KeyConditionExpression="customer_id = :cid",
+        ExpressionAttributeValues={":cid": {"S": customer_id}},
+    )
+    orders = [deserialize_item(item) for item in response.get("Items", [])]
+
+    if not orders:
+        return {"error": f"No orders found for customer {customer_id}"}
+
+    # Sum up total spend from order amounts
+    total_spend = sum(float(order.get("amount", 0)) for order in orders)
+
+    # Determine tier based on total spend
+    if total_spend >= 10000:
+        tier = "Platinum"
+    elif total_spend >= 5000:
+        tier = "Gold"
+    elif total_spend >= 1000:
+        tier = "Silver"
+    else:
+        tier = "Bronze"
+
+    return {
+        "customer_id": customer_id,
+        "total_spend": round(total_spend, 2),
+        "tier": tier,
+        "order_count": len(orders),
+    }
+
+
 # Map tool names to handler functions
 TOOL_HANDLERS = {
     "order_lookup": order_lookup,
     "user_lookup": user_lookup,
     "product_lookup": product_lookup,
+    "list_products": list_products,
+    "search_users_by_name": search_users_by_name,
+    "get_orders_by_status": get_orders_by_status,
+    "get_latest_refunded_order": get_latest_refunded_order,
+    "find_returned_products": find_returned_products,
+    "check_stock_and_alternatives": check_stock_and_alternatives,
+    "get_customer_spend_tier": get_customer_spend_tier,
 }
 
 

@@ -15,19 +15,17 @@
             "memoryArn": "arn:aws:bedrock-agentcore:us-west-2:881209948337:memory/AgentCoreProject_CustomerAssistantMemory-UtpO49D6cU"
           }
         },
-        "mcp": {
-          "gateways": {
-            "workshop-gateway": {
-              "gatewayId": "agentcoreproject-workshop-gateway-7om3zmpbby",
-              "gatewayArn": "arn:aws:bedrock-agentcore:us-west-2:881209948337:gateway/agentcoreproject-workshop-gateway-7om3zmpbby",
-              "gatewayUrl": "https://agentcoreproject-workshop-gateway-7om3zmpbby.gateway.bedrock-agentcore.us-west-2.amazonaws.com",
-              "targets": {
-                "data-lookup": {
-                  "targetId": "58BKLUFJMV"
-                },
-                "policy-retrieval": {
-                  "targetId": "GN8ETNEYXJ"
-                }
+        "gateways": {
+          "workshop-gateway": {
+            "gatewayId": "agentcoreproject-workshop-gateway-7om3zmpbby",
+            "gatewayArn": "arn:aws:bedrock-agentcore:us-west-2:881209948337:gateway/agentcoreproject-workshop-gateway-7om3zmpbby",
+            "gatewayUrl": "https://agentcoreproject-workshop-gateway-7om3zmpbby.gateway.bedrock-agentcore.us-west-2.amazonaws.com",
+            "targets": {
+              "data-lookup": {
+                "targetId": "58BKLUFJMV"
+              },
+              "policy-retrieval": {
+                "targetId": "GN8ETNEYXJ"
               }
             }
           }

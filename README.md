@@ -105,6 +105,51 @@ npm install
 npx cdk deploy
 ```
 
+## Agent Tools
+
+The agent accesses tools via the MCP Gateway. Tools are grouped by Lambda target.
+
+### data_lookup (Lambda: `workshop-data-lookup`)
+
+| Tool | Description | Required Params |
+|------|-------------|-----------------|
+| `order_lookup` | Look up orders for a customer, optionally by product | `customer_id` |
+| `user_lookup` | Get customer info by ID | `customer_id` |
+| `product_lookup` | Get product info by ID | `product_id` |
+| `list_products` | List all products or filter by category | (none, optional `category`) |
+| `search_users_by_name` | Find customers by name (contains match) | `name` |
+| `find_returned_products` | All orders with RETURNED status, enriched with product names | (none) |
+| `get_orders_by_status` | Filter orders by status (DELIVERED, SHIPPED, RETURNED, REFUNDED, etc.) | `status` |
+| `get_latest_refunded_order` | Most recent REFUNDED order with product name | (none) |
+| `check_stock_and_alternatives` | Check stock for a product; if zero inventory, returns 2-3 in-stock alternatives from the same category | `product_id` |
+| `get_customer_spend_tier` | Calculate customer loyalty tier (Bronze/Silver/Gold/Platinum) from total order spend | `customer_id` |
+
+### policy_retrieval (Lambda: `workshop-policy-retrieval`)
+
+| Tool | Description | Required Params |
+|------|-------------|-----------------|
+| `policy_retrieval` | Retrieve return/refund policy from Bedrock Knowledge Base with optional country filter | `query` (optional `country`) |
+
+### Adding New Tools
+
+To add a tool to an existing Lambda:
+
+```bash
+# 1. Edit lambda_functions/<name>/handler.py — add function + TOOL_HANDLERS entry
+# 2. Update AgentCoreProject/.tool_specs/<name>.json — add tool to array
+# 3. Redeploy Lambda:
+cd lambda_functions/<name>/package && zip -r /tmp/<name>.zip .
+aws lambda update-function-code --function-name workshop-<name> --zip-file fileb:///tmp/<name>.zip --region us-west-2 --no-cli-pager
+# 4. Redeploy AgentCore:
+cd AgentCoreProject && agentcore deploy --yes
+```
+
+To scaffold a brand new Lambda tool:
+
+```bash
+./scripts/add_tool.sh <tool_name> [--lambda-arn <arn>]
+```
+
 ## Project Configuration
 
 - `AgentCoreProject/agentcore/agentcore.json` — Declarative spec for runtimes, memories, gateways, and credentials

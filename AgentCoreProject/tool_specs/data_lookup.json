@@ -44,5 +44,93 @@
       },
       "required": ["product_id"]
     }
+  },
+  {
+    "name": "list_products",
+    "description": "List all products in the catalog, optionally filtered by product category. Returns product_name, provider, product_category, and product_id for each product.",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "category": {
+          "type": "string",
+          "description": "Optional product category to filter by (e.g. Electronics, Accessories)"
+        }
+      },
+      "required": []
+    }
+  },
+  {
+    "name": "search_users_by_name",
+    "description": "Search for customers by name instead of ID. Performs a contains match on customer names and returns matching customer records.",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "name": {
+          "type": "string",
+          "description": "The name or partial name to search for (e.g. John, Smith)"
+        }
+      },
+      "required": ["name"]
+    }
+  },
+  {
+    "name": "find_returned_products",
+    "description": "Find all orders with status RETURNED across all customers. Returns order details enriched with product names from the products table. No input parameters required.",
+    "inputSchema": {
+      "type": "object",
+      "properties": {},
+      "required": []
+    }
+  },
+  {
+    "name": "get_orders_by_status",
+    "description": "Filter all orders by a given status. Valid statuses include DELIVERED, SHIPPED, RETURNED, REFUNDED, PENDING, etc. Returns all matching orders across all customers.",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "status": {
+          "type": "string",
+          "description": "The order status to filter by (e.g. DELIVERED, SHIPPED, RETURNED, REFUNDED)"
+        }
+      },
+      "required": ["status"]
+    }
+  },
+  {
+    "name": "get_latest_refunded_order",
+    "description": "Get the most recent order with REFUNDED status. Returns the order details enriched with product name, sorted by purchased_date. No input parameters required.",
+    "inputSchema": {
+      "type": "object",
+      "properties": {},
+      "required": []
+    }
+  },
+  {
+    "name": "check_stock_and_alternatives",
+    "description": "Check if a product is in stock by product_id. If the product has zero inventory, returns 2-3 alternative products in the same category that are in stock.",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "product_id": {
+          "type": "string",
+          "description": "The product ID to check stock for (e.g. P-001)"
+        }
+      },
+      "required": ["product_id"]
+    }
+  },
+  {
+    "name": "get_customer_spend_tier",
+    "description": "Calculate a customer's loyalty spend tier based on their total order history. Returns total spend amount and tier (Bronze, Silver, Gold, or Platinum).",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "customer_id": {
+          "type": "string",
+          "description": "The customer ID to calculate spend tier for (e.g. C-01)"
+        }
+      },
+      "required": ["customer_id"]
+    }
   }
 ]
