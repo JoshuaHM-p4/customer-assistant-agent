@@ -3,12 +3,15 @@ Returns & Refunds Assistant - Streamlit Chat UI
 
 Features:
 - Cognito authentication
-- Streaming agent responses with live tool call visibility
-- Customer ID card panel that updates from agent responses
+- Streaming agent responses with collapsible tool call visibility
+- Customer ID card panel that updates from tool results
+- Deduped tool call display
 """
 
 import json
+import re
 import uuid
+from collections import Counter
 import streamlit as st
 import boto3
 from botocore.exceptions import ClientError
@@ -22,22 +25,12 @@ AGENT_RUNTIME_ARN = (
     "AgentCoreProject_CustomerAssistantAgent-dBO3IgD3X4"
 )
 
-WELCOME_MESSAGE = (
-    "Hello! I'm your Returns & Refunds Assistant. I can help you look up orders, "
-    "check return eligibility, calculate refunds and answer policy questions. "
-    "How can I help you today?"
-)
-
 # --- AWS Clients ---
 cognito_client = boto3.client("cognito-idp", region_name=AWS_REGION)
 agentcore_client = boto3.client("bedrock-agentcore", region_name=AWS_REGION)
 
 # --- Page Config ---
-st.set_page_config(
-    page_title="Returns & Refunds Assistant",
-    page_icon="🔄",
-    layout="wide",
-)
+st.set_page_config(page_title="Returns & Refunds Assistant", page_icon="🔄", layout="wide")
 
 # --- Custom CSS ---
 st.markdown("""
@@ -50,300 +43,139 @@ st.markdown("""
     margin-bottom: 16px;
     box-shadow: 0 4px 6px rgba(0,0,0,0.3);
 }
-.customer-card h3 {
-    margin: 0 0 8px 0;
-    font-size: 1.2em;
-    color: #e0e0e0;
-}
-.customer-card .name {
-    font-size: 1.5em;
-    font-weight: bold;
-    margin-bottom: 12px;
-}
+.customer-card h3 { margin: 0 0 8px 0; font-size: 1.1em; color: #a0c4e8; }
+.customer-card .name { font-size: 1.4em; font-weight: bold; margin-bottom: 12px; }
 .customer-card .field {
-    display: flex;
-    justify-content: space-between;
-    padding: 4px 0;
-    border-bottom: 1px solid rgba(255,255,255,0.1);
+    display: flex; justify-content: space-between;
+    padding: 4px 0; border-bottom: 1px solid rgba(255,255,255,0.1);
 }
-.customer-card .label {
-    color: #a0c4e8;
-    font-size: 0.85em;
-}
-.customer-card .value {
-    font-weight: 500;
-}
+.customer-card .label { color: #a0c4e8; font-size: 0.85em; }
+.customer-card .value { font-weight: 500; }
 .tier-badge {
-    display: inline-block;
-    padding: 2px 10px;
-    border-radius: 12px;
-    font-size: 0.8em;
-    font-weight: bold;
+    display: inline-block; padding: 2px 10px; border-radius: 12px;
+    font-size: 0.75em; font-weight: bold; margin-left: 8px;
 }
 .tier-bronze { background: #cd7f32; }
 .tier-silver { background: #c0c0c0; color: #333; }
 .tier-gold { background: #ffd700; color: #333; }
 .tier-platinum { background: #e5e4e2; color: #333; }
-.tool-call {
-    background: #1a1a2e;
-    border-left: 3px solid #4a9eff;
-    padding: 8px 12px;
-    margin: 4px 0;
-    border-radius: 4px;
-    font-family: monospace;
-    font-size: 0.8em;
-    color: #b0b0b0;
-}
-.reasoning {
-    background: #1a1a2e;
-    border-left: 3px solid #ffa500;
-    padding: 8px 12px;
-    margin: 4px 0;
-    border-radius: 4px;
-    font-size: 0.85em;
-    color: #d0d0d0;
-}
 </style>
 """, unsafe_allow_html=True)
 
 
-# --- Session State Initialization ---
-if "authenticated" not in st.session_state:
-    st.session_state.authenticated = False
-if "tokens" not in st.session_state:
-    st.session_state.tokens = {}
-if "user_email" not in st.session_state:
-    st.session_state.user_email = ""
-if "session_id" not in st.session_state:
-    st.session_state.session_id = str(uuid.uuid4())
-if "messages" not in st.session_state:
-    st.session_state.messages = []
-if "challenge_session" not in st.session_state:
-    st.session_state.challenge_session = None
-# Customer context extracted from agent responses
-if "customer_context" not in st.session_state:
-    st.session_state.customer_context = {}
-# Products associated with current customer
-if "customer_orders" not in st.session_state:
-    st.session_state.customer_orders = []
+# --- Session State ---
+defaults = {
+    "authenticated": False,
+    "tokens": {},
+    "user_email": "",
+    "session_id": str(uuid.uuid4()),
+    "messages": [],
+    "challenge_session": None,
+    "customer_context": {},
+    "customer_orders": [],
+}
+for key, val in defaults.items():
+    if key not in st.session_state:
+        st.session_state[key] = val
 
 
-# --- Authentication Functions ---
+# --- Auth Functions ---
 def authenticate(email: str, password: str) -> dict:
-    """Authenticate user with Cognito USER_PASSWORD_AUTH flow."""
     try:
-        response = cognito_client.initiate_auth(
+        return cognito_client.initiate_auth(
             ClientId=COGNITO_APP_CLIENT_ID,
             AuthFlow="USER_PASSWORD_AUTH",
             AuthParameters={"USERNAME": email, "PASSWORD": password},
         )
-        return response
     except ClientError as e:
-        error_code = e.response["Error"]["Code"]
-        if error_code == "NotAuthorizedException":
+        code = e.response["Error"]["Code"]
+        if code == "NotAuthorizedException":
             st.error("Invalid email or password.")
-        elif error_code == "UserNotFoundException":
+        elif code == "UserNotFoundException":
             st.error("User not found.")
         else:
-            st.error(f"Authentication failed: {e.response['Error']['Message']}")
+            st.error(f"Auth failed: {e.response['Error']['Message']}")
         return None
 
 
-def respond_to_new_password_challenge(session: str, email: str, new_password: str) -> dict:
-    """Respond to NEW_PASSWORD_REQUIRED challenge."""
+def respond_to_new_password_challenge(session, email, new_password):
     try:
-        response = cognito_client.respond_to_auth_challenge(
+        return cognito_client.respond_to_auth_challenge(
             ClientId=COGNITO_APP_CLIENT_ID,
             ChallengeName="NEW_PASSWORD_REQUIRED",
             Session=session,
             ChallengeResponses={"USERNAME": email, "NEW_PASSWORD": new_password},
         )
-        return response
     except ClientError as e:
         st.error(f"Password change failed: {e.response['Error']['Message']}")
         return None
 
 
 def logout():
-    """Clear session state."""
-    st.session_state.authenticated = False
-    st.session_state.tokens = {}
-    st.session_state.user_email = ""
-    st.session_state.session_id = str(uuid.uuid4())
-    st.session_state.messages = []
-    st.session_state.challenge_session = None
-    st.session_state.customer_context = {}
-    st.session_state.customer_orders = []
+    for key, val in defaults.items():
+        st.session_state[key] = val
+    st.session_state["session_id"] = str(uuid.uuid4())
 
 
-# --- Parse Agent Stream Events ---
-def parse_stream_events(response):
-    """Parse the streaming response, yielding structured events for display.
-
-    Yields dicts with keys:
-      - type: "text", "tool_use_start", "tool_use_input", "tool_result"
-      - content: the relevant data
-    """
-    content_type = response.get("contentType", "")
-    current_tool_name = None
-    current_tool_input = []
-
-    if "text/event-stream" in content_type:
-        for line in response["response"].iter_lines(chunk_size=10):
-            if not line:
-                continue
-            decoded = line.decode("utf-8")
-            if decoded.startswith("data: "):
-                decoded = decoded[6:]
-            try:
-                event_data = json.loads(decoded)
-                event = event_data.get("event", event_data)
-
-                # Tool use start
-                cbs = event.get("contentBlockStart", {})
-                start = cbs.get("start", {})
-                if start and "toolUse" in start:
-                    tool_info = start["toolUse"]
-                    current_tool_name = tool_info.get("name", "unknown")
-                    current_tool_input = []
-                    yield {"type": "tool_use_start", "content": current_tool_name}
-                    continue
-
-                # Content block delta
-                delta = event.get("contentBlockDelta", {}).get("delta", {})
-
-                # Tool input JSON chunks
-                tool_input = delta.get("toolUse", {}).get("input") if "toolUse" in delta else None
-                if tool_input is not None:
-                    current_tool_input.append(tool_input)
-                    continue
-
-                # Text delta
-                text = delta.get("text")
-                if text is not None:
-                    yield {"type": "text", "content": text}
-                    continue
-
-                # Content block stop (end of a tool use block)
-                if "contentBlockStop" in event and current_tool_name:
-                    input_str = "".join(current_tool_input)
-                    yield {
-                        "type": "tool_use_input",
-                        "content": {"name": current_tool_name, "input": input_str},
-                    }
-                    current_tool_name = None
-                    current_tool_input = []
-                    continue
-
-            except (json.JSONDecodeError, TypeError, AttributeError):
-                continue
-
-    elif content_type == "application/json":
-        raw_parts = []
-        for chunk in response.get("response", []):
-            raw_parts.append(chunk.decode("utf-8"))
-        try:
-            parsed = json.loads("".join(raw_parts))
-            if isinstance(parsed, str):
-                yield {"type": "text", "content": parsed}
-            else:
-                yield {"type": "text", "content": json.dumps(parsed)}
-        except (json.JSONDecodeError, TypeError):
-            yield {"type": "text", "content": "".join(raw_parts)}
-    else:
-        for chunk in response.get("response", []):
-            yield {"type": "text", "content": chunk.decode("utf-8")}
+# --- Tool Name Formatting ---
+def clean_tool_name(raw_name: str) -> str:
+    """Strip gateway prefix from tool name. 'data-lookup___order_lookup' -> 'order_lookup'"""
+    if "___" in raw_name:
+        return raw_name.split("___", 1)[1]
+    return raw_name
 
 
-def extract_customer_info(text: str):
-    """Try to extract customer info from agent response text to update the ID card."""
-    # Look for patterns like customer_id, name, country, tier, orders
+def format_tool_summary(tool_calls: list) -> str:
+    """Deduplicate and format tool calls. e.g. 'product_lookup ×3, order_lookup ×1'"""
+    cleaned = [clean_tool_name(t) for t in tool_calls]
+    counts = Counter(cleaned)
+    parts = []
+    for name, count in counts.items():
+        if count > 1:
+            parts.append(f"`{name}` ×{count}")
+        else:
+            parts.append(f"`{name}`")
+    return ", ".join(parts)
+
+
+# --- Customer Context Extraction from Tool Results ---
+def extract_from_tool_result(tool_name: str, result_json: str):
+    """Parse tool result JSON to update customer ID card context."""
+    clean = clean_tool_name(tool_name)
+    try:
+        data = json.loads(result_json)
+    except (json.JSONDecodeError, TypeError):
+        return
+
     ctx = st.session_state.customer_context
 
-    # Try to parse JSON-like structures in the response
-    # This is best-effort — the agent's text response may mention customer details
-    import re
+    if clean == "user_lookup" and "customer" in data:
+        c = data["customer"]
+        ctx["customer_id"] = c.get("customer_id", ctx.get("customer_id", ""))
+        ctx["name"] = c.get("name", ctx.get("name", ""))
+        ctx["country"] = c.get("country_code", ctx.get("country", ""))
 
-    # Customer ID pattern
-    cid_match = re.search(r'\b(C-\d+)\b', text)
-    if cid_match:
-        ctx["customer_id"] = cid_match.group(1)
+    elif clean == "get_customer_spend_tier":
+        ctx["customer_id"] = data.get("customer_id", ctx.get("customer_id", ""))
+        ctx["tier"] = data.get("tier", "")
+        ctx["total_spend"] = str(data.get("total_spend", ""))
+        ctx["order_count"] = data.get("order_count", "")
 
-    # Name patterns
-    name_match = re.search(r'(?:name|customer)[:\s]+([A-Z][a-z]+ [A-Z][a-z]+)', text)
-    if name_match:
-        ctx["name"] = name_match.group(1)
+    elif clean == "order_lookup" and "orders" in data:
+        st.session_state.customer_orders = data["orders"]
+        if data["orders"]:
+            ctx["customer_id"] = data["orders"][0].get("customer_id", ctx.get("customer_id", ""))
 
-    # Country
-    country_match = re.search(r'country[_\s]?(?:code)?[:\s]+(\w{2})\b', text, re.IGNORECASE)
-    if country_match:
-        ctx["country"] = country_match.group(1).upper()
-
-    # Tier
-    tier_match = re.search(r'\b(Bronze|Silver|Gold|Platinum)\b', text)
-    if tier_match:
-        ctx["tier"] = tier_match.group(1)
-
-    # Total spend
-    spend_match = re.search(r'total[_\s]?spend[:\s]+\$?([\d,]+\.?\d*)', text, re.IGNORECASE)
-    if spend_match:
-        ctx["total_spend"] = spend_match.group(1)
+    elif clean == "list_customers" and "customers" in data:
+        ctx["_all_customers"] = data["customers"]
+        ctx["_customer_count"] = data.get("count", len(data["customers"]))
 
     st.session_state.customer_context = ctx
 
 
-def render_customer_card():
-    """Render the customer ID card in the sidebar."""
-    ctx = st.session_state.customer_context
-
-    if not ctx:
-        st.markdown("""
-        <div class="customer-card">
-            <h3>👤 Customer Profile</h3>
-            <p style="color: #a0a0a0; font-style: italic;">
-                No customer loaded yet.<br>
-                Ask about a customer to populate this card.
-            </p>
-        </div>
-        """, unsafe_allow_html=True)
-        return
-
-    name = ctx.get("name", "Unknown")
-    customer_id = ctx.get("customer_id", "—")
-    country = ctx.get("country", "—")
-    tier = ctx.get("tier", "")
-    total_spend = ctx.get("total_spend", "")
-
-    tier_class = f"tier-{tier.lower()}" if tier else ""
-    tier_html = f'<span class="tier-badge {tier_class}">{tier}</span>' if tier else ""
-    spend_html = f'<div class="field"><span class="label">Total Spend</span><span class="value">${total_spend}</span></div>' if total_spend else ""
-
-    st.markdown(f"""
-    <div class="customer-card">
-        <h3>👤 Customer Profile</h3>
-        <div class="name">{name} {tier_html}</div>
-        <div class="field"><span class="label">ID</span><span class="value">{customer_id}</span></div>
-        <div class="field"><span class="label">Country</span><span class="value">{country}</span></div>
-        {spend_html}
-    </div>
-    """, unsafe_allow_html=True)
-
-    # Show orders if available
-    orders = st.session_state.customer_orders
-    if orders:
-        st.markdown("**Recent Orders:**")
-        for order in orders[:5]:
-            status = order.get("status", "")
-            product = order.get("product_name", order.get("product_id", ""))
-            emoji = {"DELIVERED": "✅", "SHIPPED": "🚚", "RETURNED": "↩️",
-                     "REFUNDED": "💰", "ORDERED": "📦", "CANCELLED": "❌",
-                     "OPENED": "📬"}.get(status, "•")
-            st.markdown(f"{emoji} **{product}** — {status}")
-
-
-# --- Agent Invocation with Streaming ---
-def invoke_agent_streaming(prompt: str, message_placeholder, thinking_placeholder):
-    """Invoke the agent and stream results live, showing tool calls and reasoning."""
+# --- Stream Parser ---
+def invoke_agent_streaming(prompt: str, status_container):
+    """Invoke agent, stream events, show tool calls in status container."""
     actor_id = st.session_state.user_email.split("@")[0]
     session_id = f"{actor_id}-{st.session_state.session_id}"
     payload = json.dumps({"prompt": prompt}).encode()
@@ -355,56 +187,157 @@ def invoke_agent_streaming(prompt: str, message_placeholder, thinking_placeholde
             payload=payload,
         )
     except ClientError as e:
-        error_code = e.response["Error"]["Code"]
-        return f"⚠️ Error invoking agent: {error_code} - {e.response['Error']['Message']}"
+        return f"⚠️ Error: {e.response['Error']['Code']} - {e.response['Error']['Message']}", []
     except Exception as e:
-        return f"⚠️ Connection error: {str(e)}"
+        return f"⚠️ Connection error: {str(e)}", []
 
-    # Stream events and display live
+    content_type = response.get("contentType", "")
     final_text_parts = []
-    thinking_parts = []  # Tool calls and reasoning shown during streaming
-    tool_calls_made = []
+    tool_calls = []
+    current_tool_name = None
+    current_tool_input_parts = []
+    tool_log_lines = []
 
-    for event in parse_stream_events(response):
-        if event["type"] == "tool_use_start":
-            tool_name = event["content"]
-            tool_calls_made.append(tool_name)
-            thinking_parts.append(f'<div class="tool-call">🔧 Calling: <b>{tool_name}</b></div>')
-            thinking_placeholder.markdown("".join(thinking_parts), unsafe_allow_html=True)
+    if "text/event-stream" not in content_type:
+        # Non-streaming fallback
+        raw = []
+        for chunk in response.get("response", []):
+            raw.append(chunk.decode("utf-8"))
+        text = "".join(raw)
+        try:
+            parsed = json.loads(text)
+            text = parsed if isinstance(parsed, str) else json.dumps(parsed)
+        except (json.JSONDecodeError, TypeError):
+            pass
+        return text, []
 
-        elif event["type"] == "tool_use_input":
-            name = event["content"]["name"]
-            input_str = event["content"]["input"]
-            # Try to format nicely
-            try:
-                input_obj = json.loads(input_str)
-                formatted = json.dumps(input_obj, indent=2)
-            except (json.JSONDecodeError, TypeError):
-                formatted = input_str
-            thinking_parts.append(
-                f'<div class="tool-call">   └─ Input: <code>{formatted[:200]}</code></div>'
-            )
-            thinking_placeholder.markdown("".join(thinking_parts), unsafe_allow_html=True)
+    for line in response["response"].iter_lines(chunk_size=10):
+        if not line:
+            continue
+        decoded = line.decode("utf-8")
+        if decoded.startswith("data: "):
+            decoded = decoded[6:]
+        try:
+            event_data = json.loads(decoded)
+            event = event_data.get("event", event_data)
 
-        elif event["type"] == "text":
-            final_text_parts.append(event["content"])
-            message_placeholder.markdown("".join(final_text_parts) + "▌")
+            # Tool use start
+            cbs = event.get("contentBlockStart", {})
+            start = cbs.get("start", {})
+            if start and "toolUse" in start:
+                current_tool_name = start["toolUse"].get("name", "unknown")
+                current_tool_input_parts = []
+                tool_calls.append(current_tool_name)
+                tool_log_lines.append(f"🔧 {clean_tool_name(current_tool_name)}")
+                status_container.update(label=f"🔧 Calling {clean_tool_name(current_tool_name)}...")
+                status_container.code("\n".join(tool_log_lines), language="text")
+                continue
 
-    # Final render without cursor
+            # Content block delta
+            delta = event.get("contentBlockDelta", {}).get("delta", {})
+
+            # Tool input
+            if "toolUse" in delta:
+                inp = delta["toolUse"].get("input", "")
+                if inp:
+                    current_tool_input_parts.append(inp)
+                continue
+
+            # Text output
+            text = delta.get("text")
+            if text is not None:
+                final_text_parts.append(text)
+                continue
+
+            # Content block stop — tool use complete
+            if "contentBlockStop" in event and current_tool_name:
+                input_str = "".join(current_tool_input_parts)
+                try:
+                    formatted = json.dumps(json.loads(input_str), indent=2)
+                except (json.JSONDecodeError, TypeError):
+                    formatted = input_str
+                tool_log_lines.append(f"   └─ input: {formatted[:150]}")
+                status_container.code("\n".join(tool_log_lines), language="text")
+                current_tool_name = None
+                current_tool_input_parts = []
+                continue
+
+            # Tool result (from the model processing tool output)
+            # Look for toolResult in user messages being fed back
+            if "contentBlockDelta" in event:
+                pass  # already handled above
+
+        except (json.JSONDecodeError, TypeError, AttributeError):
+            continue
+
     final_text = "".join(final_text_parts)
-    message_placeholder.markdown(final_text)
-
-    # Collapse thinking into an expander after completion
-    if tool_calls_made:
-        thinking_placeholder.empty()
-
-    # Extract customer info from response
-    extract_customer_info(final_text)
-
-    return final_text, tool_calls_made
+    return final_text, tool_calls
 
 
-# --- UI: Login Flow ---
+# --- Customer Card Renderer ---
+def render_customer_card():
+    ctx = st.session_state.customer_context
+    if not ctx or not any(k in ctx for k in ["name", "customer_id"]):
+        st.markdown("""
+        <div class="customer-card">
+            <h3>👤 Customer Profile</h3>
+            <p style="color: #a0a0a0; font-style: italic;">
+                No customer loaded.<br>Ask about a customer to see their profile.
+            </p>
+        </div>
+        """, unsafe_allow_html=True)
+        return
+
+    name = ctx.get("name", "Unknown")
+    cid = ctx.get("customer_id", "—")
+    country = ctx.get("country", "—")
+    tier = ctx.get("tier", "")
+    spend = ctx.get("total_spend", "")
+
+    tier_html = f'<span class="tier-badge tier-{tier.lower()}">{tier}</span>' if tier else ""
+    spend_row = f'<div class="field"><span class="label">Total Spend</span><span class="value">${spend}</span></div>' if spend else ""
+    order_count = ctx.get("order_count", "")
+    orders_row = f'<div class="field"><span class="label">Orders</span><span class="value">{order_count}</span></div>' if order_count else ""
+
+    st.markdown(f"""
+    <div class="customer-card">
+        <h3>👤 Customer Profile</h3>
+        <div class="name">{name}{tier_html}</div>
+        <div class="field"><span class="label">ID</span><span class="value">{cid}</span></div>
+        <div class="field"><span class="label">Country</span><span class="value">{country}</span></div>
+        {spend_row}
+        {orders_row}
+    </div>
+    """, unsafe_allow_html=True)
+
+    # Show orders
+    orders = st.session_state.customer_orders
+    if orders:
+        st.markdown("**Orders:**")
+        for order in orders[:8]:
+            status = order.get("status", "")
+            product = order.get("product_name", order.get("product_id", ""))
+            emoji = {"DELIVERED": "✅", "SHIPPED": "🚚", "RETURNED": "↩️",
+                     "REFUNDED": "💰", "ORDERED": "📦", "CANCELLED": "❌",
+                     "OPENED": "📬"}.get(status, "•")
+            st.markdown(f"{emoji} **{product}** — {status}")
+
+
+# --- Welcome Message ---
+def get_welcome_message() -> str:
+    user = st.session_state.user_email.split("@")[0].replace(".", " ").title()
+    return (
+        f"Welcome back, **{user}**! I'm your Returns & Refunds Assistant.\n\n"
+        "I can help you with:\n"
+        "- Looking up customers and their orders\n"
+        "- Checking return eligibility and processing refunds\n"
+        "- Answering policy questions\n"
+        "- Troubleshooting product issues\n\n"
+        "Try asking: *\"List our customers\"* or *\"What did customer C-01 buy?\"*"
+    )
+
+
+# --- UI: Login ---
 if not st.session_state.authenticated:
     col1, col2, col3 = st.columns([1, 2, 1])
     with col2:
@@ -412,26 +345,21 @@ if not st.session_state.authenticated:
         st.markdown("Please log in to continue.")
 
         if st.session_state.challenge_session:
-            st.subheader("Set New Password")
-            new_password = st.text_input("New Password", type="password", key="new_pw")
-            if st.button("Set Password"):
-                if new_password:
-                    result = respond_to_new_password_challenge(
-                        st.session_state.challenge_session,
-                        st.session_state.user_email,
-                        new_password,
-                    )
-                    if result and "AuthenticationResult" in result:
-                        st.session_state.tokens = result["AuthenticationResult"]
-                        st.session_state.authenticated = True
-                        st.session_state.challenge_session = None
-                        st.rerun()
+            new_pw = st.text_input("New Password", type="password", key="new_pw")
+            if st.button("Set Password") and new_pw:
+                result = respond_to_new_password_challenge(
+                    st.session_state.challenge_session, st.session_state.user_email, new_pw
+                )
+                if result and "AuthenticationResult" in result:
+                    st.session_state.tokens = result["AuthenticationResult"]
+                    st.session_state.authenticated = True
+                    st.session_state.challenge_session = None
+                    st.rerun()
         else:
             with st.form("login_form"):
                 email = st.text_input("Email", value="administrator@example.com")
                 password = st.text_input("Password", type="password", value="Workshop1!")
                 submitted = st.form_submit_button("Login")
-
             if submitted:
                 result = authenticate(email, password)
                 if result:
@@ -445,16 +373,14 @@ if not st.session_state.authenticated:
                         st.session_state.authenticated = True
                         st.rerun()
 
-# --- UI: Chat Interface ---
+# --- UI: Chat ---
 else:
-    # Sidebar with customer card
+    # Sidebar
     with st.sidebar:
         st.markdown(f"**Operator:** {st.session_state.user_email}")
         st.markdown(f"**Session:** `{st.session_state.session_id[:8]}...`")
         st.divider()
-
         render_customer_card()
-
         st.divider()
         if st.button("🔄 Clear Customer"):
             st.session_state.customer_context = {}
@@ -464,56 +390,69 @@ else:
             logout()
             st.rerun()
 
-    # Main chat area
+    # Main area
     st.title("🔄 Returns & Refunds Assistant")
 
-    # Initialize with welcome message
+    # Init welcome message
     if not st.session_state.messages:
-        st.session_state.messages.append(
-            {"role": "assistant", "content": WELCOME_MESSAGE, "tools": []}
-        )
+        st.session_state.messages.append({
+            "role": "assistant",
+            "content": get_welcome_message(),
+            "tools": [],
+        })
 
-    # Display chat history
+    # Render history
     for msg in st.session_state.messages:
         with st.chat_message(msg["role"]):
             st.markdown(msg["content"])
-            # Show tool calls as collapsed expander for past messages
             tools_used = msg.get("tools", [])
             if tools_used:
-                with st.expander(f"🔧 Tools used: {', '.join(tools_used)}"):
-                    for t in tools_used:
-                        st.code(t, language=None)
+                with st.expander(f"🔧 {format_tool_summary(tools_used)}"):
+                    cleaned = [clean_tool_name(t) for t in tools_used]
+                    counts = Counter(cleaned)
+                    for name, count in counts.items():
+                        label = f"{name} ×{count}" if count > 1 else name
+                        st.code(label, language=None)
 
     # Chat input
     if user_input := st.chat_input("Ask about orders, returns, or policies..."):
-        # Add user message
         st.session_state.messages.append({"role": "user", "content": user_input, "tools": []})
         with st.chat_message("user"):
             st.markdown(user_input)
 
-        # Stream agent response
         with st.chat_message("assistant"):
-            thinking_placeholder = st.empty()
-            message_placeholder = st.empty()
+            # Collapsible status for tool calls
+            with st.status("🤔 Thinking...", expanded=False) as status_container:
+                result, tool_calls = invoke_agent_streaming(user_input, status_container)
+                if tool_calls:
+                    status_container.update(
+                        label=f"✅ Done — {format_tool_summary(tool_calls)}",
+                        state="complete",
+                        expanded=False,
+                    )
+                else:
+                    status_container.update(label="✅ Done", state="complete", expanded=False)
 
-            result = invoke_agent_streaming(user_input, message_placeholder, thinking_placeholder)
+            # Render final text
+            st.markdown(result)
 
-            if isinstance(result, str):
-                # Error case
-                message_placeholder.markdown(result)
-                st.session_state.messages.append(
-                    {"role": "assistant", "content": result, "tools": []}
-                )
-            else:
-                final_text, tool_calls_made = result
-                # Show tools used as expander
-                if tool_calls_made:
-                    with st.expander(f"🔧 Tools used: {', '.join(tool_calls_made)}"):
-                        for t in tool_calls_made:
-                            st.code(t, language=None)
+            # Update customer card from text (fallback regex)
+            if result:
+                # Try regex extraction from visible text
+                cid_match = re.search(r'\b(C-\d+)\b', result)
+                if cid_match:
+                    st.session_state.customer_context.setdefault("customer_id", cid_match.group(1))
+                name_match = re.search(r'(?:name|customer)[:\s]+([A-Z][a-z]+ [A-Z][a-z]+)', result)
+                if name_match:
+                    st.session_state.customer_context["name"] = name_match.group(1)
+                tier_match = re.search(r'\b(Bronze|Silver|Gold|Platinum)\b', result)
+                if tier_match:
+                    st.session_state.customer_context["tier"] = tier_match.group(1)
 
-                st.session_state.messages.append(
-                    {"role": "assistant", "content": final_text, "tools": tool_calls_made}
-                )
+            st.session_state.messages.append({
+                "role": "assistant",
+                "content": result,
+                "tools": tool_calls,
+            })
 
         st.rerun()

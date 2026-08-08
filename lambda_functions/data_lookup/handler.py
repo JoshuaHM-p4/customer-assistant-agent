@@ -31,7 +31,7 @@ def deserialize_item(item: dict) -> dict:
 
 
 def order_lookup(event: dict) -> dict:
-    """Look up all orders for a customer, optionally filtered by product_id."""
+    """Look up all orders for a customer, optionally filtered by product_id. Enriches with product names."""
     customer_id = event.get("customer_id")
     product_id = event.get("product_id")
 
@@ -50,18 +50,33 @@ def order_lookup(event: dict) -> dict:
         item = response.get("Item")
         if not item:
             return {"error": f"No order found for customer {customer_id} and product {product_id}"}
-        return {"orders": [deserialize_item(item)]}
+        orders = [deserialize_item(item)]
+    else:
+        # Query all orders for the customer (partition key only)
+        response = dynamodb.query(
+            TableName=ORDERS_TABLE,
+            KeyConditionExpression="customer_id = :cid",
+            ExpressionAttributeValues={":cid": {"S": customer_id}},
+        )
+        orders = [deserialize_item(item) for item in response.get("Items", [])]
 
-    # Query all orders for the customer (partition key only)
-    response = dynamodb.query(
-        TableName=ORDERS_TABLE,
-        KeyConditionExpression="customer_id = :cid",
-        ExpressionAttributeValues={":cid": {"S": customer_id}},
-    )
-    items = [deserialize_item(item) for item in response.get("Items", [])]
-    if not items:
+    if not orders:
         return {"error": f"No orders found for customer {customer_id}"}
-    return {"orders": items}
+
+    # Enrich each order with product_name
+    for order in orders:
+        pid = order.get("product_id")
+        if pid:
+            prod_resp = dynamodb.get_item(
+                TableName=PRODUCTS_TABLE,
+                Key={"product_id": {"S": pid}},
+            )
+            prod_item = prod_resp.get("Item")
+            if prod_item:
+                product = deserialize_item(prod_item)
+                order["product_name"] = product.get("product_name", "Unknown")
+
+    return {"orders": orders}
 
 
 def user_lookup(event: dict) -> dict:
@@ -343,6 +358,24 @@ def get_customer_spend_tier(event: dict) -> dict:
     }
 
 
+def list_customers(event: dict) -> dict:
+    """List all customers in the database."""
+    scan_params: dict = {"TableName": CUSTOMERS_TABLE}
+
+    customers = []
+    while True:
+        response = dynamodb.scan(**scan_params)
+        customers.extend(deserialize_item(item) for item in response.get("Items", []))
+        if "LastEvaluatedKey" not in response:
+            break
+        scan_params["ExclusiveStartKey"] = response["LastEvaluatedKey"]
+
+    if not customers:
+        return {"message": "No customers found."}
+
+    return {"customers": customers, "count": len(customers)}
+
+
 def generate_return_label(event: dict) -> dict:
     """Generate a return shipping label for an order."""
     customer_id = event.get("customer_id")
@@ -570,6 +603,7 @@ TOOL_HANDLERS = {
     "cancel_order": cancel_order,
     "process_refund": process_refund,
     "update_order_status": update_order_status,
+    "list_customers": list_customers,
 }
 
 

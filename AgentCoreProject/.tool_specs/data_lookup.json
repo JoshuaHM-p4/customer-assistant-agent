@@ -230,5 +230,14 @@
       },
       "required": ["customer_id", "product_id", "new_status"]
     }
+  },
+  {
+    "name": "list_customers",
+    "description": "List all customers in the database. Returns customer_id, name, and country_code for each customer. No input parameters required.",
+    "inputSchema": {
+      "type": "object",
+      "properties": {},
+      "required": []
+    }
   }
 ]
