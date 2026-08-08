@@ -1,0 +1,40 @@
+{
+  "targets": {
+    "default": {
+      "resources": {
+        "runtimes": {
+          "CustomerAssistantAgent": {
+            "runtimeId": "AgentCoreProject_CustomerAssistantAgent-dBO3IgD3X4",
+            "runtimeArn": "arn:aws:bedrock-agentcore:us-west-2:881209948337:runtime/AgentCoreProject_CustomerAssistantAgent-dBO3IgD3X4",
+            "roleArn": "arn:aws:iam::881209948337:role/AgentCore-AgentCoreProjec-ApplicationAgentCustomerA-zGz5GXG0wPM2"
+          }
+        },
+        "memories": {
+          "CustomerAssistantMemory": {
+            "memoryId": "AgentCoreProject_CustomerAssistantMemory-UtpO49D6cU",
+            "memoryArn": "arn:aws:bedrock-agentcore:us-west-2:881209948337:memory/AgentCoreProject_CustomerAssistantMemory-UtpO49D6cU"
+          }
+        },
+        "mcp": {
+          "gateways": {
+            "workshop-gateway": {
+              "gatewayId": "agentcoreproject-workshop-gateway-7om3zmpbby",
+              "gatewayArn": "arn:aws:bedrock-agentcore:us-west-2:881209948337:gateway/agentcoreproject-workshop-gateway-7om3zmpbby",
+              "gatewayUrl": "https://agentcoreproject-workshop-gateway-7om3zmpbby.gateway.bedrock-agentcore.us-west-2.amazonaws.com",
+              "targets": {
+                "data-lookup": {
+                  "targetId": "58BKLUFJMV"
+                },
+                "policy-retrieval": {
+                  "targetId": "GN8ETNEYXJ"
+                }
+              }
+            }
+          }
+        },
+        "stackName": "AgentCore-AgentCoreProject-default",
+        "deployHash": "2e61af9a780861d8"
+      }
+    }
+  }
+}

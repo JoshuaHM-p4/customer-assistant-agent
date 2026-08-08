@@ -1,0 +1,13 @@
+{
+  "name": "UV Sync on pyproject.toml Change",
+  "description": "Automatically runs 'uv sync' when pyproject.toml is edited to install new or updated dependencies.",
+  "trigger": {
+    "type": "onFileSave",
+    "fileMatchPattern": "**/pyproject.toml"
+  },
+  "action": {
+    "type": "shell",
+    "command": "uv sync",
+    "path": "AgentCoreProject/app/CustomerAssistantAgent"
+  }
+}

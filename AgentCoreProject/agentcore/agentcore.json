@@ -1,0 +1,128 @@
+{
+  "$schema": "https://schema.agentcore.aws.dev/v1/agentcore.json",
+  "name": "AgentCoreProject",
+  "version": 1,
+  "managedBy": "CDK",
+  "tags": {
+    "agentcore:created-by": "agentcore-cli",
+    "agentcore:project-name": "AgentCoreProject"
+  },
+  "runtimes": [
+    {
+      "name": "CustomerAssistantAgent",
+      "build": "CodeZip",
+      "entrypoint": "main.py",
+      "codeLocation": "app/CustomerAssistantAgent/",
+      "runtimeVersion": "PYTHON_3_14",
+      "envVars": [
+        {
+          "name": "AGENTCORE_MEMORY_ID",
+          "value": "AgentCoreProject_CustomerAssistantMemory-UtpO49D6cU"
+        },
+        {
+          "name": "GATEWAY_URL",
+          "value": "https://agentcoreproject-workshop-gateway-7om3zmpbby.gateway.bedrock-agentcore.us-west-2.amazonaws.com/mcp"
+        },
+        {
+          "name": "GATEWAY_CLIENT_ID",
+          "value": "1eqcarpmi751d3v9mlsh2l6vd0"
+        },
+        {
+          "name": "GATEWAY_CLIENT_SECRET",
+          "value": "4vta11lmro3t0opdvcsrdj5nsn8l62bfdopa5tsod6auj3futr"
+        },
+        {
+          "name": "GATEWAY_TOKEN_ENDPOINT",
+          "value": "https://workshop-gw-881209948337.auth.us-west-2.amazoncognito.com/oauth2/token"
+        },
+        {
+          "name": "GATEWAY_SCOPE",
+          "value": "gateway/invoke"
+        }
+      ],
+      "networkMode": "PUBLIC",
+      "protocol": "HTTP"
+    }
+  ],
+  "memories": [
+    {
+      "name": "CustomerAssistantMemory",
+      "eventExpiryDuration": 7,
+      "strategies": [
+        {
+          "type": "SUMMARIZATION",
+          "namespaceTemplates": [
+            "/summaries/{actorId}/{sessionId}"
+          ]
+        },
+        {
+          "type": "USER_PREFERENCE",
+          "namespaceTemplates": [
+            "/users/{actorId}/preferences"
+          ]
+        },
+        {
+          "type": "SEMANTIC",
+          "namespaceTemplates": [
+            "/users/{actorId}/facts"
+          ]
+        }
+      ]
+    }
+  ],
+  "knowledgeBases": [],
+  "credentials": [
+    {
+      "authorizerType": "OAuthCredentialProvider",
+      "name": "workshop-gateway-oauth",
+      "discoveryUrl": "https://cognito-idp.us-west-2.amazonaws.com/us-west-2_Y0VDpNG27/.well-known/openid-configuration",
+      "vendor": "CustomOauth2",
+      "managed": true,
+      "usage": "inbound"
+    }
+  ],
+  "evaluators": [],
+  "onlineEvalConfigs": [],
+  "agentCoreGateways": [
+    {
+      "name": "workshop-gateway",
+      "protocolType": "None",
+      "description": "Gateway for workshop-gateway",
+      "targets": [
+        {
+          "name": "data-lookup",
+          "targetType": "lambdaFunctionArn",
+          "lambdaFunctionArn": {
+            "lambdaArn": "arn:aws:lambda:us-west-2:881209948337:function:workshop-data-lookup",
+            "toolSchemaFile": ".tool_specs/data_lookup.json"
+          }
+        },
+        {
+          "name": "policy-retrieval",
+          "targetType": "lambdaFunctionArn",
+          "lambdaFunctionArn": {
+            "lambdaArn": "arn:aws:lambda:us-west-2:881209948337:function:workshop-policy-retrieval",
+            "toolSchemaFile": ".tool_specs/policy_retrieval.json"
+          }
+        }
+      ],
+      "authorizerType": "CUSTOM_JWT",
+      "authorizerConfiguration": {
+        "customJwtAuthorizer": {
+          "discoveryUrl": "https://cognito-idp.us-west-2.amazonaws.com/us-west-2_Y0VDpNG27/.well-known/openid-configuration",
+          "allowedClients": [
+            "1eqcarpmi751d3v9mlsh2l6vd0"
+          ]
+        }
+      },
+      "enableSemanticSearch": true,
+      "exceptionLevel": "NONE"
+    }
+  ],
+  "policyEngines": [],
+  "configBundles": [],
+  "abTests": [],
+  "harnesses": [],
+  "datasets": [],
+  "payments": []
+}

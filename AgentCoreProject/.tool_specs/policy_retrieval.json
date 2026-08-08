@@ -1,0 +1,20 @@
+[
+  {
+    "name": "policy_retrieval",
+    "description": "Retrieve return and refund policy information from the Knowledge Base. Searches policy documents by query text with optional country filter.",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "query": {
+          "type": "string",
+          "description": "The policy question or search query (e.g. 'return policy for electronics')"
+        },
+        "country": {
+          "type": "string",
+          "description": "Optional two-letter country code to filter policies (e.g. US, IN, UK)"
+        }
+      },
+      "required": ["query"]
+    }
+  }
+]

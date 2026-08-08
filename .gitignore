@@ -1,0 +1,41 @@
+# Python
+__pycache__/
+*.py[cod]
+*$py.class
+*.so
+.venv/
+venv/
+env/
+*.egg-info/
+dist/
+build/
+
+# IDE
+.vscode/
+.idea/
+*.swp
+*.swo
+
+# Environment & secrets
+.env
+.env.local
+*.pem
+
+# OS
+.DS_Store
+Thumbs.db
+
+# AWS CDK
+cdk.out/
+node_modules/
+
+# AgentCore CLI
+.cli/logs/
+.cli/traces/
+.cache/
+
+# Byte-compiled
+*.pyc
+
+# Lock files (keep uv.lock for reproducibility)
+package-lock.json

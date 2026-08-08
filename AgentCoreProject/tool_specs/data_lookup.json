@@ -1,0 +1,48 @@
+[
+  {
+    "name": "order_lookup",
+    "description": "Look up orders for a customer from DynamoDB. Returns order details including product_id, status, and purchased_date. Provide customer_id (required) and optionally product_id to get a specific order.",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "customer_id": {
+          "type": "string",
+          "description": "The customer ID to look up orders for (e.g. C-01)"
+        },
+        "product_id": {
+          "type": "string",
+          "description": "Optional product ID to look up a specific order for the customer"
+        }
+      },
+      "required": ["customer_id"]
+    }
+  },
+  {
+    "name": "user_lookup",
+    "description": "Retrieve customer information by customer ID from DynamoDB. Returns name and country_code.",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "customer_id": {
+          "type": "string",
+          "description": "The customer ID to look up (e.g. C-01)"
+        }
+      },
+      "required": ["customer_id"]
+    }
+  },
+  {
+    "name": "product_lookup",
+    "description": "Retrieve product information by product ID from DynamoDB. Returns product_name, provider, and product_category.",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "product_id": {
+          "type": "string",
+          "description": "The product ID to look up (e.g. P-001)"
+        }
+      },
+      "required": ["product_id"]
+    }
+  }
+]
