@@ -7,6 +7,7 @@ Event object contains the input properties from the tool schema.
 """
 
 import json
+import re
 import uuid
 from datetime import datetime, timezone
 import boto3
@@ -586,6 +587,57 @@ def update_order_status(event: dict) -> dict:
     }
 
 
+def create_product(event: dict) -> dict:
+    """Add a new product to the catalog. Auto-generates a product_id if not provided."""
+    product_name = event.get("product_name")
+    product_category = event.get("product_category")
+    provider = event.get("provider", "")
+    price = event.get("price")
+    inventory = event.get("inventory", 0)
+
+    if not product_name or not product_category or price is None:
+        return {"error": "product_name, product_category, and price are required"}
+
+    # Auto-generate product_id: scan for highest existing P-XXX and increment
+    scan_response = dynamodb.scan(
+        TableName=PRODUCTS_TABLE,
+        ProjectionExpression="product_id",
+    )
+    existing_ids = [item["product_id"]["S"] for item in scan_response.get("Items", [])]
+
+    # Extract numeric portions and find the max
+    max_num = 0
+    for pid in existing_ids:
+        match = re.match(r"P-(\d+)", pid)
+        if match:
+            max_num = max(max_num, int(match.group(1)))
+
+    product_id = f"P-{max_num + 1:03d}"
+
+    # Write the new product
+    dynamodb.put_item(
+        TableName=PRODUCTS_TABLE,
+        Item={
+            "product_id": {"S": product_id},
+            "product_name": {"S": product_name},
+            "product_category": {"S": product_category},
+            "provider": {"S": provider},
+            "price": {"N": str(price)},
+            "inventory": {"N": str(int(inventory))},
+        },
+    )
+
+    return {
+        "message": "Product created successfully",
+        "product_id": product_id,
+        "product_name": product_name,
+        "product_category": product_category,
+        "provider": provider,
+        "price": price,
+        "inventory": int(inventory),
+    }
+
+
 # Map tool names to handler functions
 TOOL_HANDLERS = {
     "order_lookup": order_lookup,
@@ -604,6 +656,7 @@ TOOL_HANDLERS = {
     "process_refund": process_refund,
     "update_order_status": update_order_status,
     "list_customers": list_customers,
+    "create_product": create_product,
 }
 
 

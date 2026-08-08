@@ -239,5 +239,35 @@
       "properties": {},
       "required": []
     }
+  },
+  {
+    "name": "create_product",
+    "description": "Add a new product to the catalog. Auto-generates a product_id (e.g. P-015). Requires product_name, product_category, and price. Optionally accepts provider and inventory.",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "product_name": {
+          "type": "string",
+          "description": "Name of the product"
+        },
+        "product_category": {
+          "type": "string",
+          "description": "Category (e.g. Electronics, Accessories, Audio)"
+        },
+        "provider": {
+          "type": "string",
+          "description": "Manufacturer or brand name (optional)"
+        },
+        "price": {
+          "type": "number",
+          "description": "Price in dollars"
+        },
+        "inventory": {
+          "type": "number",
+          "description": "Initial stock quantity (defaults to 0)"
+        }
+      },
+      "required": ["product_name", "product_category", "price"]
+    }
   }
 ]

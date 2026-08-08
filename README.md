@@ -125,6 +125,7 @@ The agent accesses tools via the MCP Gateway. Tools are grouped by Lambda target
 | `get_latest_refunded_order` | Most recent REFUNDED order with product name | (none) |
 | `check_stock_and_alternatives` | Check stock for a product; if zero inventory, returns 2-3 in-stock alternatives from the same category | `product_id` |
 | `get_customer_spend_tier` | Calculate customer loyalty tier (Bronze/Silver/Gold/Platinum) from total order spend | `customer_id` |
+| `list_customers` | List all customers in the database (returns customer_id, name, country_code) | (none) |
 
 #### Order Management Tools
 
@@ -135,6 +136,7 @@ The agent accesses tools via the MCP Gateway. Tools are grouped by Lambda target
 | `process_refund` | Mark an order as REFUNDED and return the refund amount (only DELIVERED/RETURNED/OPENED orders) | `customer_id`, `product_id` (optional `reason`) |
 | `update_order_status` | Change an order's status (valid: ORDERED, SHIPPED, DELIVERED, OPENED, RETURNED, REFUNDED, CANCELLED) | `customer_id`, `product_id`, `new_status` |
 | `generate_return_label` | Generate a unique return shipping label with drop-off instructions | `customer_id`, `product_id` |
+| `create_product` | Add a new product to the catalog (auto-generates product_id like P-015) | `product_name`, `product_category`, `price` (optional `provider`, `inventory`) |
 
 ### policy_retrieval (Lambda: `workshop-policy-retrieval`)
 
