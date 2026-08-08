@@ -132,5 +132,103 @@
       },
       "required": ["customer_id"]
     }
+  },
+  {
+    "name": "generate_return_label",
+    "description": "Generate a return shipping label for an order. Returns a unique label ID with drop-off instructions.",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "customer_id": {
+          "type": "string",
+          "description": "The customer ID (e.g. C-01)"
+        },
+        "product_id": {
+          "type": "string",
+          "description": "The product ID of the order to return (e.g. P-001)"
+        }
+      },
+      "required": ["customer_id", "product_id"]
+    }
+  },
+  {
+    "name": "create_order",
+    "description": "Create a new order for a customer. Verifies customer and product exist, uses product price as order amount.",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "customer_id": {
+          "type": "string",
+          "description": "The customer ID placing the order (e.g. C-01)"
+        },
+        "product_id": {
+          "type": "string",
+          "description": "The product ID to order (e.g. P-001)"
+        }
+      },
+      "required": ["customer_id", "product_id"]
+    }
+  },
+  {
+    "name": "cancel_order",
+    "description": "Cancel an order by updating its status to CANCELLED. Only works for orders not yet delivered, returned, or refunded.",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "customer_id": {
+          "type": "string",
+          "description": "The customer ID (e.g. C-01)"
+        },
+        "product_id": {
+          "type": "string",
+          "description": "The product ID of the order to cancel (e.g. P-001)"
+        }
+      },
+      "required": ["customer_id", "product_id"]
+    }
+  },
+  {
+    "name": "process_refund",
+    "description": "Process a refund for an order. Marks the order as REFUNDED and returns the refund amount. Only works for DELIVERED, RETURNED, or OPENED orders.",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "customer_id": {
+          "type": "string",
+          "description": "The customer ID (e.g. C-01)"
+        },
+        "product_id": {
+          "type": "string",
+          "description": "The product ID of the order to refund (e.g. P-001)"
+        },
+        "reason": {
+          "type": "string",
+          "description": "Optional reason for the refund"
+        }
+      },
+      "required": ["customer_id", "product_id"]
+    }
+  },
+  {
+    "name": "update_order_status",
+    "description": "Update an order's status. Valid statuses: ORDERED, SHIPPED, DELIVERED, OPENED, RETURNED, REFUNDED, CANCELLED.",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "customer_id": {
+          "type": "string",
+          "description": "The customer ID (e.g. C-01)"
+        },
+        "product_id": {
+          "type": "string",
+          "description": "The product ID (e.g. P-001)"
+        },
+        "new_status": {
+          "type": "string",
+          "description": "The new status (ORDERED, SHIPPED, DELIVERED, OPENED, RETURNED, REFUNDED, CANCELLED)"
+        }
+      },
+      "required": ["customer_id", "product_id", "new_status"]
+    }
   }
 ]

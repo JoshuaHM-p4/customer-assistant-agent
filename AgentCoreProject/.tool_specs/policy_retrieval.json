@@ -11,10 +11,50 @@
         },
         "country": {
           "type": "string",
-          "description": "Optional two-letter country code to filter policies (e.g. US, IN, UK)"
+          "description": "Optional two-letter country code to filter policies (e.g. US, IN, UK, PH)"
         }
       },
       "required": ["query"]
+    }
+  },
+  {
+    "name": "verify_return_eligibility",
+    "description": "Check if a specific order is eligible for return. Looks up the order's purchase date and product category, then queries the Knowledge Base for the applicable return window policy. Returns order details, days since purchase, and relevant policy excerpts.",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "customer_id": {
+          "type": "string",
+          "description": "The customer ID (e.g. C-01)"
+        },
+        "product_id": {
+          "type": "string",
+          "description": "The product ID of the order to check (e.g. P-001)"
+        },
+        "country": {
+          "type": "string",
+          "description": "Optional two-letter country code to filter policy results (e.g. US, PH)"
+        }
+      },
+      "required": ["customer_id", "product_id"]
+    }
+  },
+  {
+    "name": "troubleshoot_product_issue",
+    "description": "Retrieve troubleshooting steps for a product issue from the Knowledge Base. Searches for relevant guides based on the product category and described issue.",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "product_id": {
+          "type": "string",
+          "description": "The product ID to troubleshoot (e.g. P-001)"
+        },
+        "issue": {
+          "type": "string",
+          "description": "Description of the issue (e.g. 'won't turn on', 'screen flickering')"
+        }
+      },
+      "required": ["product_id"]
     }
   }
 ]

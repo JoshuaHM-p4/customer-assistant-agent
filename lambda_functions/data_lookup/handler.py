@@ -7,6 +7,8 @@ Event object contains the input properties from the tool schema.
 """
 
 import json
+import uuid
+from datetime import datetime, timezone
 import boto3
 from boto3.dynamodb.types import TypeDeserializer
 
@@ -341,6 +343,216 @@ def get_customer_spend_tier(event: dict) -> dict:
     }
 
 
+def generate_return_label(event: dict) -> dict:
+    """Generate a return shipping label for an order."""
+    customer_id = event.get("customer_id")
+    product_id = event.get("product_id")
+
+    if not customer_id or not product_id:
+        return {"error": "customer_id and product_id are required"}
+
+    # Verify the order exists
+    response = dynamodb.get_item(
+        TableName=ORDERS_TABLE,
+        Key={"customer_id": {"S": customer_id}, "product_id": {"S": product_id}},
+    )
+    item = response.get("Item")
+    if not item:
+        return {"error": f"No order found for customer {customer_id} and product {product_id}"}
+
+    order = deserialize_item(item)
+
+    # Generate a unique return label ID
+    label_id = f"RTN-{uuid.uuid4().hex[:8].upper()}"
+    return {
+        "return_label_id": label_id,
+        "customer_id": customer_id,
+        "product_id": product_id,
+        "status": order.get("status"),
+        "instructions": "Print this label and attach it to the outside of the package. Drop off at any authorized courier.",
+        "generated_at": datetime.now(timezone.utc).isoformat(),
+    }
+
+
+def create_order(event: dict) -> dict:
+    """Create a new order for a customer."""
+    customer_id = event.get("customer_id")
+    product_id = event.get("product_id")
+
+    if not customer_id or not product_id:
+        return {"error": "customer_id and product_id are required"}
+
+    # Verify customer exists
+    cust_response = dynamodb.get_item(
+        TableName=CUSTOMERS_TABLE,
+        Key={"customer_id": {"S": customer_id}},
+    )
+    if not cust_response.get("Item"):
+        return {"error": f"Customer {customer_id} not found"}
+
+    # Verify product exists and get price
+    prod_response = dynamodb.get_item(
+        TableName=PRODUCTS_TABLE,
+        Key={"product_id": {"S": product_id}},
+    )
+    if not prod_response.get("Item"):
+        return {"error": f"Product {product_id} not found"}
+
+    product = deserialize_item(prod_response["Item"])
+    price = product.get("price", 0)
+
+    # Create the order
+    today = datetime.now(timezone.utc).strftime("%Y-%m-%d")
+    dynamodb.put_item(
+        TableName=ORDERS_TABLE,
+        Item={
+            "customer_id": {"S": customer_id},
+            "product_id": {"S": product_id},
+            "status": {"S": "ORDERED"},
+            "purchased_date": {"S": today},
+            "amount": {"N": str(price)},
+        },
+    )
+
+    return {
+        "message": "Order created successfully",
+        "customer_id": customer_id,
+        "product_id": product_id,
+        "product_name": product.get("product_name", "Unknown"),
+        "amount": price,
+        "status": "ORDERED",
+        "purchased_date": today,
+    }
+
+
+def cancel_order(event: dict) -> dict:
+    """Cancel an order by updating its status to CANCELLED."""
+    customer_id = event.get("customer_id")
+    product_id = event.get("product_id")
+
+    if not customer_id or not product_id:
+        return {"error": "customer_id and product_id are required"}
+
+    # Verify order exists
+    response = dynamodb.get_item(
+        TableName=ORDERS_TABLE,
+        Key={"customer_id": {"S": customer_id}, "product_id": {"S": product_id}},
+    )
+    if not response.get("Item"):
+        return {"error": f"No order found for customer {customer_id} and product {product_id}"}
+
+    order = deserialize_item(response["Item"])
+    current_status = order.get("status", "")
+
+    # Only allow cancellation for orders not yet delivered/returned/refunded
+    if current_status in ("DELIVERED", "RETURNED", "REFUNDED", "CANCELLED"):
+        return {"error": f"Cannot cancel order with status: {current_status}"}
+
+    dynamodb.update_item(
+        TableName=ORDERS_TABLE,
+        Key={"customer_id": {"S": customer_id}, "product_id": {"S": product_id}},
+        UpdateExpression="SET #s = :status",
+        ExpressionAttributeNames={"#s": "status"},
+        ExpressionAttributeValues={":status": {"S": "CANCELLED"}},
+    )
+
+    return {
+        "message": "Order cancelled successfully",
+        "customer_id": customer_id,
+        "product_id": product_id,
+        "previous_status": current_status,
+        "new_status": "CANCELLED",
+    }
+
+
+def process_refund(event: dict) -> dict:
+    """Mark an order as REFUNDED and calculate the refund amount."""
+    customer_id = event.get("customer_id")
+    product_id = event.get("product_id")
+    reason = event.get("reason", "Customer request")
+
+    if not customer_id or not product_id:
+        return {"error": "customer_id and product_id are required"}
+
+    # Get the order
+    response = dynamodb.get_item(
+        TableName=ORDERS_TABLE,
+        Key={"customer_id": {"S": customer_id}, "product_id": {"S": product_id}},
+    )
+    if not response.get("Item"):
+        return {"error": f"No order found for customer {customer_id} and product {product_id}"}
+
+    order = deserialize_item(response["Item"])
+    current_status = order.get("status", "")
+
+    # Only allow refund for delivered or returned orders
+    if current_status not in ("DELIVERED", "RETURNED", "OPENED"):
+        return {"error": f"Cannot refund order with status: {current_status}. Must be DELIVERED, RETURNED, or OPENED."}
+
+    amount = float(order.get("amount", 0))
+
+    # Update status to REFUNDED
+    dynamodb.update_item(
+        TableName=ORDERS_TABLE,
+        Key={"customer_id": {"S": customer_id}, "product_id": {"S": product_id}},
+        UpdateExpression="SET #s = :status",
+        ExpressionAttributeNames={"#s": "status"},
+        ExpressionAttributeValues={":status": {"S": "REFUNDED"}},
+    )
+
+    return {
+        "message": "Refund processed successfully",
+        "customer_id": customer_id,
+        "product_id": product_id,
+        "refund_amount": amount,
+        "reason": reason,
+        "previous_status": current_status,
+        "new_status": "REFUNDED",
+    }
+
+
+def update_order_status(event: dict) -> dict:
+    """Update an order's status to a new value."""
+    customer_id = event.get("customer_id")
+    product_id = event.get("product_id")
+    new_status = event.get("new_status")
+
+    if not customer_id or not product_id or not new_status:
+        return {"error": "customer_id, product_id, and new_status are required"}
+
+    valid_statuses = {"ORDERED", "SHIPPED", "DELIVERED", "OPENED", "RETURNED", "REFUNDED", "CANCELLED"}
+    new_status = new_status.upper()
+    if new_status not in valid_statuses:
+        return {"error": f"Invalid status: {new_status}. Valid: {', '.join(sorted(valid_statuses))}"}
+
+    # Verify order exists
+    response = dynamodb.get_item(
+        TableName=ORDERS_TABLE,
+        Key={"customer_id": {"S": customer_id}, "product_id": {"S": product_id}},
+    )
+    if not response.get("Item"):
+        return {"error": f"No order found for customer {customer_id} and product {product_id}"}
+
+    order = deserialize_item(response["Item"])
+    previous_status = order.get("status", "")
+
+    dynamodb.update_item(
+        TableName=ORDERS_TABLE,
+        Key={"customer_id": {"S": customer_id}, "product_id": {"S": product_id}},
+        UpdateExpression="SET #s = :status",
+        ExpressionAttributeNames={"#s": "status"},
+        ExpressionAttributeValues={":status": {"S": new_status}},
+    )
+
+    return {
+        "message": f"Order status updated from {previous_status} to {new_status}",
+        "customer_id": customer_id,
+        "product_id": product_id,
+        "previous_status": previous_status,
+        "new_status": new_status,
+    }
+
+
 # Map tool names to handler functions
 TOOL_HANDLERS = {
     "order_lookup": order_lookup,
@@ -353,6 +565,11 @@ TOOL_HANDLERS = {
     "find_returned_products": find_returned_products,
     "check_stock_and_alternatives": check_stock_and_alternatives,
     "get_customer_spend_tier": get_customer_spend_tier,
+    "generate_return_label": generate_return_label,
+    "create_order": create_order,
+    "cancel_order": cancel_order,
+    "process_refund": process_refund,
+    "update_order_status": update_order_status,
 }
 
 

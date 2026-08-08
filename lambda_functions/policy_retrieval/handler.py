@@ -6,9 +6,11 @@ The Knowledge Base ID is read from SSM parameter /app/workshop/kb/knowledge-base
 """
 
 import boto3
+from datetime import datetime
 
 # Initialize clients for us-west-2
 ssm = boto3.client("ssm", region_name="us-west-2")
+dynamodb = boto3.client("dynamodb", region_name="us-west-2")
 bedrock_agent_runtime = boto3.client("bedrock-agent-runtime", region_name="us-west-2")
 
 # Delimiter used by AgentCore Gateway to prefix tool names with target name
@@ -77,6 +79,135 @@ def policy_retrieval(event: dict) -> dict:
     return {"policies": results}
 
 
+def verify_return_eligibility(event: dict) -> dict:
+    """Check if an order is eligible for return by comparing purchase date against policy return window."""
+    customer_id = event.get("customer_id")
+    product_id = event.get("product_id")
+    country = event.get("country")
+
+    if not customer_id or not product_id:
+        return {"error": "customer_id and product_id are required"}
+
+    # Look up the order from DynamoDB
+    order_response = dynamodb.get_item(
+        TableName="workshop-orders",
+        Key={"customer_id": {"S": customer_id}, "product_id": {"S": product_id}},
+    )
+    order_item = order_response.get("Item")
+    if not order_item:
+        return {"error": f"No order found for customer {customer_id} and product {product_id}"}
+
+    from boto3.dynamodb.types import TypeDeserializer
+    deserializer = TypeDeserializer()
+    order = {k: deserializer.deserialize(v) for k, v in order_item.items()}
+
+    # Get product category
+    prod_response = dynamodb.get_item(
+        TableName="workshop-products",
+        Key={"product_id": {"S": product_id}},
+    )
+    product = {}
+    if prod_response.get("Item"):
+        product = {k: deserializer.deserialize(v) for k, v in prod_response["Item"].items()}
+
+    category = product.get("product_category", "electronics")
+    purchased_date = order.get("purchased_date", "")
+
+    # Query the KB for return window policy
+    kb_id = get_knowledge_base_id()
+    query = f"What is the return window for {category}?"
+
+    retrieval_config: dict = {"vectorSearchConfiguration": {"numberOfResults": 3}}
+    if country:
+        retrieval_config["vectorSearchConfiguration"]["filter"] = {
+            "equals": {"key": "country", "value": country.upper()}
+        }
+
+    kb_response = bedrock_agent_runtime.retrieve(
+        knowledgeBaseId=kb_id,
+        retrievalQuery={"text": query},
+        retrievalConfiguration=retrieval_config,
+    )
+
+    policy_excerpts = []
+    for result in kb_response.get("retrievalResults", []):
+        text = result.get("content", {}).get("text", "")
+        if text:
+            policy_excerpts.append(text)
+
+    # Calculate days since purchase
+    days_since_purchase = None
+    if purchased_date:
+        try:
+            purchase_dt = datetime.strptime(purchased_date, "%Y-%m-%d")
+            days_since_purchase = (datetime.now() - purchase_dt).days
+        except ValueError:
+            pass
+
+    return {
+        "customer_id": customer_id,
+        "product_id": product_id,
+        "product_name": product.get("product_name", "Unknown"),
+        "product_category": category,
+        "purchased_date": purchased_date,
+        "days_since_purchase": days_since_purchase,
+        "order_status": order.get("status", "Unknown"),
+        "policy_excerpts": policy_excerpts,
+        "note": "Review the policy excerpts and days_since_purchase to determine eligibility.",
+    }
+
+
+def troubleshoot_product_issue(event: dict) -> dict:
+    """Retrieve troubleshooting steps for a product from the Knowledge Base."""
+    product_id = event.get("product_id")
+    issue_description = event.get("issue", "")
+
+    if not product_id:
+        return {"error": "product_id is required"}
+
+    # Look up the product to get its name and category
+    from boto3.dynamodb.types import TypeDeserializer
+    deserializer = TypeDeserializer()
+
+    prod_response = dynamodb.get_item(
+        TableName="workshop-products",
+        Key={"product_id": {"S": product_id}},
+    )
+    product = {}
+    if prod_response.get("Item"):
+        product = {k: deserializer.deserialize(v) for k, v in prod_response["Item"].items()}
+
+    product_name = product.get("product_name", "Unknown product")
+    category = product.get("product_category", "electronics")
+
+    # Build a search query targeting troubleshooting content
+    query = f"troubleshooting steps for {category} {product_name}"
+    if issue_description:
+        query = f"{issue_description} troubleshooting {product_name} {category}"
+
+    kb_id = get_knowledge_base_id()
+    kb_response = bedrock_agent_runtime.retrieve(
+        knowledgeBaseId=kb_id,
+        retrievalQuery={"text": query},
+        retrievalConfiguration={"vectorSearchConfiguration": {"numberOfResults": 5}},
+    )
+
+    troubleshooting_steps = []
+    for result in kb_response.get("retrievalResults", []):
+        text = result.get("content", {}).get("text", "")
+        score = result.get("score", 0)
+        if text:
+            troubleshooting_steps.append({"text": text, "relevance": round(score, 4)})
+
+    return {
+        "product_id": product_id,
+        "product_name": product_name,
+        "product_category": category,
+        "issue": issue_description or "General troubleshooting",
+        "troubleshooting_steps": troubleshooting_steps,
+    }
+
+
 def lambda_handler(event, context):
     """
     Entry point for the Lambda function.
@@ -96,5 +227,9 @@ def lambda_handler(event, context):
 
     if tool_name == "policy_retrieval":
         return policy_retrieval(event)
+    elif tool_name == "verify_return_eligibility":
+        return verify_return_eligibility(event)
+    elif tool_name == "troubleshoot_product_issue":
+        return troubleshoot_product_issue(event)
 
     return {"error": f"Unknown tool: {tool_name}"}
