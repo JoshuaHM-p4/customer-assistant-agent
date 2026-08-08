@@ -111,6 +111,8 @@ The agent accesses tools via the MCP Gateway. Tools are grouped by Lambda target
 
 ### data_lookup (Lambda: `workshop-data-lookup`)
 
+#### Data Query Tools
+
 | Tool | Description | Required Params |
 |------|-------------|-----------------|
 | `order_lookup` | Look up orders for a customer, optionally by product | `customer_id` |
@@ -124,11 +126,23 @@ The agent accesses tools via the MCP Gateway. Tools are grouped by Lambda target
 | `check_stock_and_alternatives` | Check stock for a product; if zero inventory, returns 2-3 in-stock alternatives from the same category | `product_id` |
 | `get_customer_spend_tier` | Calculate customer loyalty tier (Bronze/Silver/Gold/Platinum) from total order spend | `customer_id` |
 
+#### Order Management Tools
+
+| Tool | Description | Required Params |
+|------|-------------|-----------------|
+| `create_order` | Create a new order for a customer (verifies customer/product exist, uses product price) | `customer_id`, `product_id` |
+| `cancel_order` | Cancel an order (only for orders not yet delivered/returned/refunded) | `customer_id`, `product_id` |
+| `process_refund` | Mark an order as REFUNDED and return the refund amount (only DELIVERED/RETURNED/OPENED orders) | `customer_id`, `product_id` (optional `reason`) |
+| `update_order_status` | Change an order's status (valid: ORDERED, SHIPPED, DELIVERED, OPENED, RETURNED, REFUNDED, CANCELLED) | `customer_id`, `product_id`, `new_status` |
+| `generate_return_label` | Generate a unique return shipping label with drop-off instructions | `customer_id`, `product_id` |
+
 ### policy_retrieval (Lambda: `workshop-policy-retrieval`)
 
 | Tool | Description | Required Params |
 |------|-------------|-----------------|
 | `policy_retrieval` | Retrieve return/refund policy from Bedrock Knowledge Base with optional country filter | `query` (optional `country`) |
+| `verify_return_eligibility` | Check if an order is eligible for return — looks up purchase date, product category, then queries KB for return window policy | `customer_id`, `product_id` (optional `country`) |
+| `troubleshoot_product_issue` | Retrieve troubleshooting steps from the KB for a product issue | `product_id` (optional `issue`) |
 
 ### Adding New Tools
 

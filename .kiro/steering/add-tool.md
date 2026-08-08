@@ -103,3 +103,6 @@ def lambda_handler(event, context):
 - The gateway target for an existing Lambda does NOT need updating — just redeploy AgentCore so it picks up the changed tool spec file
 - Always clean up zip/package artifacts after deployment
 - DynamoDB table names in this project: `workshop-orders`, `workshop-customers`, `workshop-products`
+- Lambda role has: GetItem, Query, Scan, BatchGetItem, PutItem, UpdateItem on `workshop-*` tables
+- Order management tools (create, cancel, refund, update_status) require PutItem/UpdateItem permissions
+- Mixed tools (verify_return_eligibility, troubleshoot_product_issue) live in the `policy_retrieval` Lambda because they need KB access
