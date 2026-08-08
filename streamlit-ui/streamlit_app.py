@@ -94,6 +94,22 @@ st.markdown(f"""
 .tier-gold {{ background: #ffd700; color: #333; }}
 .tier-platinum {{ background: #e5e4e2; color: #333; }}
 
+/* Chat message styling */
+div[data-testid="stChatMessage"]:has(div[data-testid="chatAvatarIcon-assistant"]),
+div[data-testid="stChatMessage"]:has(img) {{
+    background: {COLOR_BG_SECONDARY};
+    border-radius: 0.6rem;
+    padding: 12px 16px;
+    margin-bottom: 4px;
+}}
+div[data-testid="stChatMessage"]:has(div[data-testid="chatAvatarIcon-user"]) {{
+    background: transparent;
+}}
+/* Hide user avatar icon entirely */
+div[data-testid="chatAvatarIcon-user"] {{
+    display: none;
+}}
+
 /* Data card for structured tool results */
 .data-card {{
     background: {COLOR_BG_SECONDARY};
@@ -143,6 +159,8 @@ defaults = {
     "challenge_session": None,
     "customer_context": {},
     "customer_orders": [],
+    "customer_history": [],      # Stack of previous customer contexts
+    "customer_history_idx": -1,  # Current position in history (-1 = latest/live)
 }
 for key, val in defaults.items():
     if key not in st.session_state:
@@ -291,6 +309,173 @@ def try_render_structured_data(result_text: str) -> bool:
 
 
 # --- Customer Context Extraction from Tool Results ---
+CUSTOMER_CONTEXT_PATTERN = re.compile(
+    r"```customer-context\s*(\{.*?\})\s*```",
+    re.DOTALL | re.IGNORECASE,
+)
+
+
+def _extract_customer_context(text: str) -> tuple[str, dict | None]:
+    """Remove and parse the agent's machine-readable customer context block."""
+    matches = CUSTOMER_CONTEXT_PATTERN.findall(text)
+    visible_text = CUSTOMER_CONTEXT_PATTERN.sub("", text).strip()
+    if not matches:
+        return visible_text, None
+
+    try:
+        context = json.loads(matches[-1])
+    except (json.JSONDecodeError, TypeError):
+        return visible_text, None
+    return visible_text, context if isinstance(context, dict) else None
+
+
+def _apply_customer_context(data: dict) -> None:
+    """Apply structured context, replacing stale data when the customer changes."""
+    customer_id = str(data.get("customer_id", "")).strip()
+    current_id = st.session_state.customer_context.get("customer_id", "")
+
+    # A new customer must not inherit the previous customer's name or country.
+    if customer_id and customer_id != current_id:
+        st.session_state.customer_context = {}
+        st.session_state.customer_orders = []
+
+    ctx = st.session_state.customer_context
+    field_map = {
+        "customer_id": "customer_id",
+        "name": "name",
+        "country": "country",
+        "tier": "tier",
+        "total_spend": "total_spend",
+        "order_count": "order_count",
+    }
+    for source, target in field_map.items():
+        value = data.get(source)
+        if value not in (None, ""):
+            ctx[target] = str(value).strip()
+
+    if ctx.get("country"):
+        ctx["country"] = ctx["country"].split()[0].upper()
+
+    orders = data.get("orders")
+    if isinstance(orders, list):
+        st.session_state.customer_orders = [order for order in orders if isinstance(order, dict)]
+
+    st.session_state.customer_context = ctx
+
+
+def _update_customer_context_from_text(text: str):
+    """
+    Extract customer context from the agent's response text.
+    Handles markdown tables, inline code mentions, and prose patterns.
+    Updates session_state.customer_context and customer_orders.
+    """
+    ctx = st.session_state.customer_context
+
+    # --- 1. Parse markdown tables for customer/order data ---
+    # Match table rows (skip header and separator lines)
+    table_rows = re.findall(r'^\|(.+)\|$', text, re.MULTILINE)
+    if len(table_rows) >= 3:  # header + separator + at least one data row
+        # Parse header to understand columns
+        header_cells = [c.strip().lower() for c in table_rows[0].split('|')]
+        # Skip separator row (row[1] is usually dashes)
+        data_rows = table_rows[2:]
+
+        # Detect if this is a customer table
+        has_customer_id_col = any('customer' in h and 'id' in h for h in header_cells)
+        has_name_col = any(h == 'name' for h in header_cells)
+
+        # Detect if this is an order table
+        has_product_col = any('product' in h for h in header_cells)
+        has_status_col = any('status' in h for h in header_cells)
+
+        # If single-customer context (only one data row with customer info)
+        if has_customer_id_col and len(data_rows) == 1:
+            cells = [c.strip() for c in data_rows[0].split('|')]
+            for i, header in enumerate(header_cells):
+                if i < len(cells):
+                    val = re.sub(r'`([^`]+)`', r'\1', cells[i]).strip()  # strip backticks
+                    if 'customer' in header and 'id' in header:
+                        ctx["customer_id"] = val
+                    elif header == 'name':
+                        ctx["name"] = val
+                    elif 'country' in header:
+                        ctx["country"] = val
+
+        # Parse order tables into customer_orders
+        if has_product_col and has_status_col:
+            orders = []
+            for row in data_rows:
+                cells = [re.sub(r'`([^`]+)`', r'\1', c).strip() for c in row.split('|')]
+                order = {}
+                for i, header in enumerate(header_cells):
+                    if i < len(cells):
+                        if 'product' in header:
+                            order["product_name"] = cells[i]
+                        elif 'status' in header:
+                            order["status"] = cells[i]
+                        elif 'amount' in header or 'price' in header:
+                            order["amount"] = cells[i].replace('$', '')
+                        elif 'date' in header:
+                            order["purchased_date"] = cells[i]
+                        elif 'customer' in header and 'id' in header:
+                            order["customer_id"] = cells[i]
+                if order:
+                    orders.append(order)
+            if orders:
+                st.session_state.customer_orders = orders
+                # If all orders are for the same customer, set context
+                cids = {o.get("customer_id") for o in orders if o.get("customer_id")}
+                if len(cids) == 1:
+                    ctx["customer_id"] = cids.pop()
+
+    # --- 2. Inline/prose extraction (fallback for non-table responses) ---
+    # Customer ID: matches C-01, C-12, etc. in backticks or plain text
+    cid_match = re.search(r'`?(C-\d+)`?', text)
+    if cid_match:
+        customer_id = cid_match.group(1)
+        if customer_id != ctx.get("customer_id"):
+            # Reset stale fields before populating the newly referenced customer.
+            ctx = {"customer_id": customer_id}
+            st.session_state.customer_orders = []
+        else:
+            ctx["customer_id"] = customer_id
+
+    # Name: handles "- **Name:** X", "Name: X", "**Name**: X", bullet or no bullet
+    name_match = re.search(
+        r'(?:^|\n)\s*[-*]?\s*\**(?:name|customer\s*name)[:\s*]*\**[:\s]*(.+?)$',
+        text, re.IGNORECASE | re.MULTILINE
+    )
+    if name_match:
+        extracted_name = name_match.group(1).strip().strip('*').strip('`').strip()
+        if extracted_name and extracted_name != "Unknown":
+            ctx["name"] = extracted_name
+
+    # Country: handles "- **Country:** IN (India)", "Country: PH", etc.
+    country_match = re.search(
+        r'(?:^|\n)\s*[-*]?\s*\**(?:country(?:_code)?)[:\s*]*\**[:\s]*([A-Za-z]{2,3})',
+        text, re.IGNORECASE | re.MULTILINE
+    )
+    if country_match:
+        ctx["country"] = country_match.group(1).upper()
+
+    # Tier
+    tier_match = re.search(r'\b(Bronze|Silver|Gold|Platinum)\b', text)
+    if tier_match:
+        ctx["tier"] = tier_match.group(1)
+
+    # Total spend: "$1,234.56" or "total spend: 1234.56"
+    spend_match = re.search(r'(?:total.?spend|spend)[:\s]*\$?([\d,]+\.?\d*)', text, re.IGNORECASE)
+    if spend_match:
+        ctx["total_spend"] = spend_match.group(1).replace(',', '')
+
+    # Order count
+    order_count_match = re.search(r'(\d+)\s+orders?\b', text, re.IGNORECASE)
+    if order_count_match:
+        ctx["order_count"] = order_count_match.group(1)
+
+    st.session_state.customer_context = ctx
+
+
 def extract_from_tool_result(tool_name: str, result_json: str):
     """Parse tool result JSON to update sidebar customer card context."""
     clean = clean_tool_name(tool_name)
@@ -426,8 +611,45 @@ def invoke_agent_streaming(prompt: str, status_container):
 
 # --- Sidebar: Customer Card ---
 def render_customer_card():
-    """Render the customer profile card in the sidebar."""
+    """Render the customer profile card with orders table and history navigation."""
     ctx = st.session_state.customer_context
+    history = st.session_state.customer_history
+
+    # History navigation (prev/next buttons)
+    if history:
+        nav_col1, nav_col2, nav_col3 = st.columns([1, 2, 1])
+        with nav_col1:
+            if st.button("<", key="hist_prev", width="stretch"):
+                idx = st.session_state.customer_history_idx
+                if idx == -1:
+                    idx = len(history) - 1
+                elif idx > 0:
+                    idx -= 1
+                st.session_state.customer_history_idx = idx
+                entry = history[idx]
+                st.session_state.customer_context = entry.get("context", {})
+                st.session_state.customer_orders = entry.get("orders", [])
+                st.rerun()
+        with nav_col2:
+            idx = st.session_state.customer_history_idx
+            total = len(history)
+            if idx == -1:
+                st.caption(f"Current ({total} saved)")
+            else:
+                st.caption(f"{idx + 1} of {total}")
+        with nav_col3:
+            if st.button(">", key="hist_next", width="stretch"):
+                idx = st.session_state.customer_history_idx
+                if idx >= 0 and idx < len(history) - 1:
+                    idx += 1
+                    st.session_state.customer_history_idx = idx
+                    entry = history[idx]
+                    st.session_state.customer_context = entry.get("context", {})
+                    st.session_state.customer_orders = entry.get("orders", [])
+                else:
+                    st.session_state.customer_history_idx = -1
+                st.rerun()
+
     if not ctx or not any(k in ctx for k in ["name", "customer_id"]):
         st.markdown(f"""
         <div class="customer-card">
@@ -441,34 +663,62 @@ def render_customer_card():
 
     name = ctx.get("name", "Unknown")
     cid = ctx.get("customer_id", "-")
-    country = ctx.get("country", "-")
+    country = ctx.get("country", "")
     tier = ctx.get("tier", "")
     spend = ctx.get("total_spend", "")
+    order_count = ctx.get("order_count", "")
 
     tier_html = f'<span class="tier-badge tier-{tier.lower()}">{tier}</span>' if tier else ""
-    spend_row = f'<div class="field"><span class="label">Total Spend</span><span class="value">${spend}</span></div>' if spend else ""
-    order_count = ctx.get("order_count", "")
-    orders_row = f'<div class="field"><span class="label">Orders</span><span class="value">{order_count}</span></div>' if order_count else ""
+
+    # Build rows conditionally
+    rows_html = f'<div class="field"><span class="label">ID</span><span class="value">{cid}</span></div>'
+    if country and country not in ("-", ""):
+        rows_html += f'<div class="field"><span class="label">Country</span><span class="value">{country}</span></div>'
+    if spend:
+        rows_html += f'<div class="field"><span class="label">Total Spend</span><span class="value">${spend}</span></div>'
+    if order_count:
+        rows_html += f'<div class="field"><span class="label">Orders</span><span class="value">{order_count}</span></div>'
 
     st.markdown(f"""
     <div class="customer-card">
         <h3>Customer Profile</h3>
         <div class="name">{name}{tier_html}</div>
-        <div class="field"><span class="label">ID</span><span class="value">{cid}</span></div>
-        <div class="field"><span class="label">Country</span><span class="value">{country}</span></div>
-        {spend_row}
-        {orders_row}
+        {rows_html}
     </div>
     """, unsafe_allow_html=True)
 
-    # Compact order list
+    # Orders as a table inside the card
     orders = st.session_state.customer_orders
     if orders:
-        st.caption("Recent orders")
-        for order in orders[:6]:
-            status = order.get("status", "")
-            product = order.get("product_name", order.get("product_id", ""))
-            st.markdown(f"- **{product}** / {status}", unsafe_allow_html=False)
+        import pandas as pd
+        order_data = []
+        for order in orders[:8]:
+            order_data.append({
+                "Product": order.get("product_name", order.get("product_id", "")),
+                "Status": order.get("status", ""),
+                "Amount": f"${order['amount']}" if order.get("amount") else "",
+            })
+        df = pd.DataFrame(order_data)
+        st.dataframe(df, width="stretch", hide_index=True, height=min(35 * len(order_data) + 38, 250))
+
+
+def _push_customer_to_history():
+    """Save current customer context to history stack (deduplicates by customer_id)."""
+    ctx = st.session_state.customer_context
+    if not ctx or not ctx.get("customer_id"):
+        return
+    history = st.session_state.customer_history
+    # Don't duplicate if last entry is the same customer
+    if history and history[-1].get("context", {}).get("customer_id") == ctx.get("customer_id"):
+        # Update in place with latest data
+        history[-1] = {"context": dict(ctx), "orders": list(st.session_state.customer_orders)}
+    else:
+        history.append({"context": dict(ctx), "orders": list(st.session_state.customer_orders)})
+    # Cap history at 20 entries
+    if len(history) > 20:
+        history.pop(0)
+    st.session_state.customer_history = history
+    st.session_state.customer_history_idx = -1
 
 
 # --- Welcome Message (Celeste persona) ---
@@ -508,7 +758,7 @@ if not st.session_state.authenticated:
 
         if st.session_state.challenge_session:
             new_pw = st.text_input("New Password", type="password", key="new_pw")
-            if st.button("Set Password", type="primary", use_container_width=True) and new_pw:
+            if st.button("Set Password", type="primary", width="stretch") and new_pw:
                 result = respond_to_new_password_challenge(
                     st.session_state.challenge_session, st.session_state.user_email, new_pw
                 )
@@ -521,7 +771,7 @@ if not st.session_state.authenticated:
             with st.form("login_form"):
                 email = st.text_input("Email", value="administrator@example.com")
                 password = st.text_input("Password", type="password", value="Workshop1!")
-                submitted = st.form_submit_button("Sign In", type="primary", use_container_width=True)
+                submitted = st.form_submit_button("Sign In", type="primary", width="stretch")
             if submitted:
                 result = authenticate(email, password)
                 if result:
@@ -549,12 +799,12 @@ else:
         st.divider()
         col_a, col_b = st.columns(2)
         with col_a:
-            if st.button("Clear Customer", use_container_width=True):
+            if st.button("Clear Customer", width="stretch"):
                 st.session_state.customer_context = {}
                 st.session_state.customer_orders = []
                 st.rerun()
         with col_b:
-            if st.button("Sign Out", use_container_width=True):
+            if st.button("Sign Out", width="stretch"):
                 logout()
                 st.rerun()
 
@@ -603,27 +853,23 @@ else:
                 else:
                     status_container.update(label="Done", state="complete", expanded=False)
 
-            # Render response text
-            st.markdown(result)
+            visible_result, customer_data = _extract_customer_context(result)
+            if customer_data:
+                _apply_customer_context(customer_data)
+            elif visible_result:
+                # Fallback for older runtime responses without the context block.
+                _update_customer_context_from_text(visible_result)
 
-            # Attempt to render any structured JSON as data cards
-            try_render_structured_data(result)
+            if st.session_state.customer_context.get("customer_id"):
+                _push_customer_to_history()
 
-            # Update sidebar customer context from response text (regex fallback)
-            if result:
-                cid_match = re.search(r'\b(C-\d+)\b', result)
-                if cid_match:
-                    st.session_state.customer_context.setdefault("customer_id", cid_match.group(1))
-                name_match = re.search(r'(?:name|customer)[:\s]+([A-Z][a-z]+ [A-Z][a-z]+)', result)
-                if name_match:
-                    st.session_state.customer_context["name"] = name_match.group(1)
-                tier_match = re.search(r'\b(Bronze|Silver|Gold|Platinum)\b', result)
-                if tier_match:
-                    st.session_state.customer_context["tier"] = tier_match.group(1)
+            # Render and store only user-facing text, not the hidden context block.
+            st.markdown(visible_result)
+            try_render_structured_data(visible_result)
 
             st.session_state.messages.append({
                 "role": "assistant",
-                "content": result,
+                "content": visible_result,
                 "tools": tool_calls,
             })
 
